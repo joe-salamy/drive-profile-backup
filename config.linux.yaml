@@ -188,7 +188,10 @@ exclude_path_patterns:
   - ".cargo/bin/*" # cargo install binaries (joe-pdf, 31M) — rebuildable
   - "Code/*/target/*" # Rust build output (joe-pdf/target, 7G)
   - "Music/Samples/SalamanderGrandPianoV3_48khz24bit/*" # 1.9G downloadable sample library
-  - "Documents/Piano Videos/sessions/*/output/*" # Rendered clips, regenerated from each session's input/
+  # Final per-take renders are kept (one artifact per take, distinct footage).
+  # Only cut_clips.py output is dropped: it is cleared and rewritten every run,
+  # each clip is a suffix of the one before, and input/clip_points.txt rebuilds it.
+  - "Documents/Piano Videos/sessions/*/output/clips/*"
 
 # Explicitly preserved paths inside otherwise-excluded trees (.omp, .local).
 include_path_patterns:
