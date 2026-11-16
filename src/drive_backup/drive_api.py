@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import random
+import ssl
 import threading
 import time
 from collections.abc import Callable
@@ -23,6 +24,9 @@ FOLDER_MIME = "application/vnd.google-apps.folder"
 # server's acknowledged offset, so one stalled socket costs 16 MB, not the file.
 RESUMABLE_CHUNK_SIZE = 16 * 1024 * 1024
 T = TypeVar("T")
+# Exceptions caught by the retry loop and upload reconciliation; the final
+# retry decision is _is_retryable_transient_error.
+_TRANSIENT_ERRORS = (TimeoutError, ConnectionError, ssl.SSLError)
 
 
 def _escape_drive_query_value(value: str) -> str:
@@ -81,11 +85,17 @@ def _is_retryable_http_error(error: Any) -> bool:
 def _is_retryable_transient_error(error: BaseException) -> bool:
     """Return whether a non-HTTP error is a transient stall worth retrying."""
     # Covers SSL/network read timeouts (urllib3 raises
-    # TimeoutError("The read operation timed out")) and dropped connections
-    # (http.client errors subclass ConnectionError). Deliberately narrower
-    # than OSError: FileNotFoundError must propagate so the engine can record
-    # vanished files, and auth/config errors must fail fast.
-    return isinstance(error, (TimeoutError, ConnectionError))
+    # TimeoutError("The read operation timed out")), dropped connections
+    # (http.client errors subclass ConnectionError), and TLS sessions torn
+    # down mid-transfer (ssl.SSLEOFError "EOF occurred in violation of
+    # protocol" is an OSError, not a ConnectionError). Certificate
+    # verification failures are configuration errors and fail fast.
+    # Deliberately narrower than OSError: FileNotFoundError must propagate so
+    # the engine can record vanished files, and auth/config errors must fail
+    # fast.
+    if isinstance(error, ssl.SSLCertVerificationError):
+        return False
+    return isinstance(error, _TRANSIENT_ERRORS)
 
 
 class RateLimiter:
@@ -311,7 +321,7 @@ class DriveAPI:
             return self._execute_with_retry(
                 lambda: self._do_upload(metadata, media, resumable)
             )
-        except (TimeoutError, ConnectionError):
+        except _TRANSIENT_ERRORS:
             # files.create is not idempotent: the server may have persisted
             # the file while the response was lost. Reconcile by name before
             # surfacing the error so a retry updates instead of duplicating.
@@ -437,7 +447,7 @@ class DriveAPI:
                     time.sleep(wait)
                 else:
                     raise
-            except (TimeoutError, ConnectionError) as e:
+            except _TRANSIENT_ERRORS as e:
                 if _is_retryable_transient_error(e) and attempt < self._max_retries - 1:
                     wait = (2**attempt) + random.random()  # backoff + jitter
                     logger.warning(

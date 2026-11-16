@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ssl
 import time
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -276,8 +277,36 @@ class TestDriveAPI:
     def test_transient_error_classifier(self) -> None:
         assert _is_retryable_transient_error(TimeoutError("stall"))
         assert _is_retryable_transient_error(ConnectionError("reset"))
+        assert _is_retryable_transient_error(
+            ssl.SSLEOFError(8, "EOF occurred in violation of protocol")
+        )
+        assert not _is_retryable_transient_error(
+            ssl.SSLCertVerificationError(1, "certificate verify failed")
+        )
         assert not _is_retryable_transient_error(FileNotFoundError("gone"))
         assert not _is_retryable_transient_error(ValueError("config"))
+
+    def test_retry_loop_retries_ssl_eof_then_succeeds(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        api = DriveAPI(
+            credentials_path="creds.json",
+            token_path="token.json",
+            max_retries=3,
+        )
+        calls = 0
+
+        def eof_once() -> str:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise ssl.SSLEOFError(8, "EOF occurred in violation of protocol")
+            return "ok"
+
+        monkeypatch.setattr("drive_backup.drive_api.time.sleep", MagicMock())
+
+        assert api._execute_with_retry(eof_once) == "ok"
+        assert calls == 2
 
     def test_folder_create_throttles_every_retry(
         self, monkeypatch: pytest.MonkeyPatch
