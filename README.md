@@ -125,14 +125,6 @@ black src tests scripts
 setup, never committed. `credentials.json`, token, and manifests remain
 file-based local state as above.
 
-## OMP notes
-
-- Read the relevant `skill://<skill-name>` before making changes covered by a repo skill.
-- Prefer commands from this README or `pyproject.toml`.
-- Do not read or modify `docs/scratchpad.md`.
-- Do not commit secrets, local config, generated reports, manifests, or cache artifacts.
-- Use `skill://optimize-repo-skills` when the repo's `.omp/skills/` set needs review, pruning, or expansion.
-
 ## License
 
 MIT
