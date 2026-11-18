@@ -22,7 +22,6 @@ Use this skill for `src/drive_backup/report.py`, CLI summary rendering, engine r
 - `scripts/generate_summary.py` reads backup config, scans with backup filters, and writes markdown under `docs/` by default.
 - `--full-profile` produces unrestricted profile comparisons.
 - `--include-appdata` is explicit because AppData scans can be slow.
-- Do not read, summarize, or modify `docs/scratchpad.md`.
 
 ## Verification
 

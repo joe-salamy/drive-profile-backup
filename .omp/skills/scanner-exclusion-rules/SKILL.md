@@ -25,7 +25,6 @@ Use this skill for `src/drive_backup/scanner.py`, `config.py`, `config.example.y
 1. Update `Config` defaults and `config.example.yaml` together.
 2. Keep skip reasons stable unless tests and report consumers are updated.
 3. Prefer adding a narrower exclusion path/pattern over broad root-level pruning.
-4. Do not read or modify `docs/scratchpad.md` while validating docs-related exclusions.
 
 ## Verification
 
