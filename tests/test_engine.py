@@ -1700,6 +1700,35 @@ class TestBackupEngineManifestSnapshot:
         assert report["manifest_snapshot_uploaded"] is True
         assert update_calls == [("snapshot_id", True)]
 
+    def test_identical_snapshot_is_not_reuploaded(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        backup_root = tmp_path / "backup"
+        state_dir = tmp_path / "state"
+        backup_root.mkdir()
+        state_dir.mkdir()
+        manifest_path = state_dir / "manifest.json"
+        Manifest().save(str(manifest_path))
+        drive_md5 = compute_md5(str(manifest_path))
+        drive = MagicMock()
+        drive.get_or_create_folder.return_value = "folder_id"
+        drive.find_file_by_name_and_parent.return_value = {
+            "id": "snapshot_id",
+            "md5Checksum": drive_md5,
+        }
+        monkeypatch.setattr("drive_backup.drive_api.DriveAPI", lambda **_: drive)
+        config = self._config(tmp_path, manifest_path)
+
+        report = BackupEngine(
+            config, dry_run=False, collect_machine_state_snapshot=False
+        ).run()
+
+        assert report["manifest_snapshot_uploaded"] is True
+        drive.update_file.assert_not_called()
+        # The run report is the only upload.
+        (uploaded,) = [c.args[0] for c in drive.upload_file.call_args_list]
+        assert Path(uploaded).name.startswith("backup-")
+
     def test_upload_failure_is_non_fatal(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

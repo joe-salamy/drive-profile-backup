@@ -478,9 +478,15 @@ class BackupEngine:
         try:
             meta_id = self.drive.get_or_create_folder("_meta", self._root_folder_id)
             found = self.drive.find_file_by_name_and_parent("manifest.json", meta_id)
-            # Resumable: the manifest runs to hundreds of MB, and Drive only
-            # accepts single-request media uploads up to 5 MB.
-            if found is not None:
+            if found is not None and found.get("md5Checksum") == compute_md5(
+                self.config.manifest_path
+            ):
+                # Drive already holds this exact manifest (a run that changed
+                # nothing): skip re-sending tens of MB.
+                logger.info("Manifest snapshot on Drive is already current")
+            elif found is not None:
+                # Resumable: the manifest runs to tens of MB, and Drive only
+                # accepts single-request media uploads up to 5 MB.
                 self.drive.update_file(
                     found["id"], self.config.manifest_path, resumable=True
                 )
