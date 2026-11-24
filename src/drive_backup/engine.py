@@ -102,6 +102,9 @@ class UploadWork:
     file: FileEntry
     reason: str
     existing_drive_file_id: str | None
+    # Folder holding existing_drive_file_id; an in-place update needs no
+    # folder lookups.
+    existing_drive_parent_id: str = ""
     is_encrypted: bool = False
     # Drive file to trash once the new copy is up: set when a file switches
     # between plaintext and encrypted, since the Drive name changes (*.enc) and
@@ -694,33 +697,36 @@ class BackupEngine:
         # A manifest entry that still needs uploading has changed or was
         # restored: update its Drive file in place, unless the name changed.
         existing_drive_file_id: str | None = None
+        existing_drive_parent_id = ""
         replaced_drive_file_id: str | None = None
         if existing is not None and existing.drive_file_id:
             if encryption_flipped:
                 replaced_drive_file_id = existing.drive_file_id
             else:
                 existing_drive_file_id = existing.drive_file_id
+                existing_drive_parent_id = existing.drive_parent_id
         return UploadWork(
             file=file,
             reason=reason,
             existing_drive_file_id=existing_drive_file_id,
+            existing_drive_parent_id=existing_drive_parent_id,
             is_encrypted=is_encrypted,
             replaced_drive_file_id=replaced_drive_file_id,
         )
 
     def _put_file(
-        self,
-        local_path: str,
-        parent_id: str,
-        existing_drive_file_id: str | None,
-    ) -> dict[str, Any]:
-        """Update the known Drive file, reconcile a same-name orphan, or upload new."""
+        self, local_path: str, work: UploadWork
+    ) -> tuple[dict[str, Any], str]:
+        """Update the known Drive file, reconcile a same-name orphan, or upload new.
+
+        Returns the Drive file metadata and the ID of its parent folder.
+        """
         assert self.drive is not None
         resumable = os.path.getsize(local_path) > self.config.resumable_threshold_bytes
-        if existing_drive_file_id:
+        if work.existing_drive_file_id:
             try:
-                return self.drive.update_file(
-                    existing_drive_file_id, local_path, resumable=resumable
+                result = self.drive.update_file(
+                    work.existing_drive_file_id, local_path, resumable=resumable
                 )
             except Exception as exc:
                 if not _is_not_found_error(exc):
@@ -728,9 +734,15 @@ class BackupEngine:
                 # Deleted on Drive after the manifest recorded it; re-create.
                 logger.warning(
                     "Drive file %s for %s no longer exists; uploading a new copy",
-                    existing_drive_file_id,
+                    work.existing_drive_file_id,
                     local_path,
                 )
+            else:
+                parent_id = work.existing_drive_parent_id or self._drive_folder_for(
+                    work.file.relative_path
+                )
+                return result, parent_id
+        parent_id = self._drive_folder_for(work.file.relative_path)
         # An interrupted run may have uploaded this file without recording it;
         # adopt that copy instead of duplicating it. A folder created by this
         # run cannot hold one, which spares new trees a lookup per file.
@@ -739,10 +751,20 @@ class BackupEngine:
                 os.path.basename(local_path), parent_id
             )
             if found is not None:
-                return self.drive.update_file(
+                result = self.drive.update_file(
                     found["id"], local_path, resumable=resumable
                 )
-        return self.drive.upload_file(local_path, parent_id, resumable=resumable)
+                return result, parent_id
+        result = self.drive.upload_file(local_path, parent_id, resumable=resumable)
+        return result, parent_id
+
+    def _drive_folder_for(self, relative_path: str) -> str:
+        """Return (creating as needed) the Drive folder for a manifest key."""
+        assert self.drive is not None
+        rel_dir = os.path.dirname(relative_path)
+        if not rel_dir:
+            return self._root_folder_id
+        return self.drive.ensure_folder_path(rel_dir.split("/"), self._root_folder_id)
 
     def _execute_upload(self, work: UploadWork) -> UploadResult:
         """Upload one file, then trash the copy it replaces under another name."""
@@ -767,17 +789,10 @@ class BackupEngine:
         return result
 
     def _put_work(self, work: UploadWork) -> UploadResult:
-        """Resolve the Drive folder and upload one file (secrets as *.enc)."""
-        assert self.drive is not None
+        """Upload one file to its Drive folder (secrets as *.enc)."""
         file = work.file
-        rel_dir = os.path.dirname(file.relative_path)
-        parent_id = (
-            self.drive.ensure_folder_path(rel_dir.split("/"), self._root_folder_id)
-            if rel_dir
-            else self._root_folder_id
-        )
         if not work.is_encrypted:
-            result = self._put_file(file.path, parent_id, work.existing_drive_file_id)
+            result, parent_id = self._put_file(file.path, work)
             return UploadResult(
                 md5=result.get("md5Checksum", ""),
                 drive_file_id=str(result.get("id", "")),
@@ -796,7 +811,7 @@ class BackupEngine:
         ) as tmpdir:
             enc_path = os.path.join(tmpdir, enc_name)
             crypto.encrypt_file(file.path, enc_path, self._secrets_key)
-            result = self._put_file(enc_path, parent_id, work.existing_drive_file_id)
+            result, parent_id = self._put_file(enc_path, work)
         # Drive's md5 covers the ciphertext; dedup compares plaintext.
         return UploadResult(
             md5=compute_md5(file.path) or "",

@@ -841,6 +841,47 @@ class TestBackupEngineUploadErrors:
         assert engine.stats.files_skipped_error == 1
         mock_drive.upload_file.assert_not_called()
 
+    def test_changed_file_updates_in_place_without_folder_lookups(
+        self, tmp_path: Path
+    ) -> None:
+        write_tree(tmp_path, {"deep/nested/file.txt": "new content"})
+        local = tmp_path / "deep/nested/file.txt"
+        config = Config(
+            profile_name="laptop-a",
+            backup_root=str(tmp_path),
+            exclude_dirs=[],
+            exclude_files=[],
+            manifest_path=str(tmp_path / "manifest.json"),
+        )
+        engine = BackupEngine(config, collect_machine_state_snapshot=False)
+        engine.manifest.set(
+            relative_path="deep/nested/file.txt",
+            md5="old",
+            size=1,
+            mtime=0.0,
+            drive_file_id="file_id",
+            drive_parent_id="nested_folder_id",
+        )
+        mock_drive = MagicMock()
+        mock_drive.update_file.return_value = {"id": "file_id", "md5Checksum": "m"}
+        engine.drive = mock_drive
+        engine._root_folder_id = "root_id"
+        stat = local.stat()
+        entry = FileEntry(
+            path=str(local),
+            relative_path="deep/nested/file.txt",
+            size=stat.st_size,
+            mtime=stat.st_mtime,
+        )
+
+        _upload_one(engine, entry)
+
+        mock_drive.ensure_folder_path.assert_not_called()
+        mock_drive.get_or_create_folder.assert_not_called()
+        persisted = engine.manifest.get("deep/nested/file.txt")
+        assert persisted is not None
+        assert persisted.drive_parent_id == "nested_folder_id"
+
     def test_trash_prune_checkpoints_on_interval_not_per_file(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
