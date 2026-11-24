@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from drive_backup.config import Config
 from drive_backup.dedup import Manifest
-from drive_backup.restore import restore_backup
+from drive_backup.restore import _clone_or_init_git_repo, restore_backup
+from tests.file_helpers import write_tree
 
 
 def _build_manifest() -> Manifest:
@@ -45,7 +48,7 @@ class FakeDrive:
     def authenticate(self) -> None:
         pass
 
-    def get_or_create_folder(self, name: str, parent_id: str | None = None) -> str:
+    def find_folder(self, name: str, parent_id: str | None = None) -> str | None:
         return f"{name}_id"
 
     def find_file_by_name_and_parent(
@@ -200,3 +203,31 @@ class TestRestore:
 
         with pytest.raises(RuntimeError, match="No manifest snapshot found on Drive"):
             restore_backup(_config(tmp_path), str(tmp_path / "out"))
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
+class TestGitRepoRestore:
+    def test_restored_tree_gets_usable_git_history(self, tmp_path: Path) -> None:
+        remote = tmp_path / "remote"
+        write_tree(remote, {"a.txt": "committed\n"})
+        for args in (
+            ["init", "-q"],
+            ["add", "a.txt"],
+            ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"],
+        ):
+            subprocess.run(["git", *args], cwd=remote, check=True)
+        target = tmp_path / "restored"
+        write_tree(target, {"a.txt": "edited since\n", "b.txt": "untracked\n"})
+
+        ok, error = _clone_or_init_git_repo(target, str(remote))
+
+        assert (ok, error) == (True, None)
+        status = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=target,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.splitlines()
+        assert sorted(status) == [" M a.txt", "?? b.txt"]
+        assert (target / "a.txt").read_text() == "edited since\n"

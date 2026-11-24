@@ -194,23 +194,10 @@ class DriveAPI:
             if cache_key in self._folder_cache:
                 return self._folder_cache[cache_key]
 
-            files: list[dict[str, Any]] = []
+            folder_id: str | None = None
             if parent_id not in self._created_folder_ids:
-                safe_name = _escape_drive_query_value(name)
-                query = (
-                    f"name='{safe_name}' and mimeType='{FOLDER_MIME}' and trashed=false"
-                )
-                if parent_id:
-                    query += f" and '{parent_id}' in parents"
-                results = self._execute_with_retry(
-                    lambda: self.service.files()
-                    .list(q=query, spaces="drive", fields="files(id, name)")
-                    .execute()
-                )
-                files = results.get("files", [])
-
-            if files:
-                folder_id: str = files[0]["id"]
+                folder_id = self.find_folder(name, parent_id)
+            if folder_id is not None:
                 logger.debug("Found existing folder '%s': %s", name, folder_id)
             else:
                 metadata: dict[str, Any] = {"name": name, "mimeType": FOLDER_MIME}
@@ -223,6 +210,22 @@ class DriveAPI:
 
             self._folder_cache[cache_key] = folder_id
             return folder_id
+
+    def find_folder(self, name: str, parent_id: str | None = None) -> str | None:
+        """Return the ID of a folder by name+parent, without creating it."""
+        query = (
+            f"name='{_escape_drive_query_value(name)}' and mimeType='{FOLDER_MIME}' "
+            "and trashed=false"
+        )
+        if parent_id:
+            query += f" and '{parent_id}' in parents"
+        results = self._execute_with_retry(
+            lambda: self.service.files()
+            .list(q=query, spaces="drive", fields="files(id, name)")
+            .execute()
+        )
+        files = results.get("files", [])
+        return str(files[0]["id"]) if files else None
 
     def created_folder(self, folder_id: str) -> bool:
         """Return whether this process created the folder (so it holds only our uploads)."""
