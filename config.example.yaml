@@ -142,6 +142,7 @@ machine_state_collectors:
   - "network"
   - "environment"
   - "wsl"
+  - "git_repos"
 
 # Google Drive settings
 # Required: set profile_name on each laptop to keep backups separate under one account.
