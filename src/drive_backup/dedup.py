@@ -201,7 +201,7 @@ def compute_md5(path: str) -> str | None:
         with open(path, "rb") as f:
             while chunk := f.read(CHUNK_SIZE):
                 h.update(chunk)
-    except (PermissionError, OSError) as e:
+    except OSError as e:
         logger.debug("Cannot compute MD5 for %s: %s", path, e)
         return None
     return h.hexdigest()
