@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import TextIO, cast
 
-from drive_backup.config import Config, load_config
+from drive_backup.config import Config, load_config, resolve_config_path
 from drive_backup.scanner import scan
 from drive_backup.utils import human_size
 
@@ -589,8 +589,7 @@ def _write_summary(
         _write_line(output, "No errors.")
 
 
-def generate_summary(config_path: str, out_dir: str) -> SummaryResult:
-    config = load_config(config_path)
+def generate_summary(config: Config, out_dir: str) -> SummaryResult:
     today = _local_today()
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, f"profile-summary-{today.isoformat()}.md")
@@ -617,6 +616,11 @@ def main() -> None:
         description="Generate a profile backup summary markdown file"
     )
     parser.add_argument(
+        "--config",
+        default=None,
+        help="Config file path (default: $DRIVE_BACKUP_CONFIG, else ./config.yaml)",
+    )
+    parser.add_argument(
         "--out", default="docs", help="Output directory (default: docs/)"
     )
     parser.add_argument(
@@ -631,11 +635,11 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    result = generate_summary("config.yaml", args.out)
+    config = load_config(resolve_config_path(args.config))
+    result = generate_summary(config, args.out)
     print(f"Summary written to {result.out_path}")
 
     if args.full_profile:
-        config = load_config("config.yaml")
         generate_full_profile_reports(
             backup_root=config.backup_root,
             out_dir=args.out,

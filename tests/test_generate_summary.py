@@ -1,7 +1,9 @@
 """Tests for bounded profile summary aggregation and rendering."""
 
+import sys
 from datetime import date
 from io import StringIO
+from pathlib import Path
 from tempfile import SpooledTemporaryFile
 from typing import TextIO, cast
 
@@ -156,3 +158,59 @@ def test_error_spool_rolls_and_preserves_every_error(
     assert report.count("stat_error") == len(entries)
     assert "locked/000.dat" in report
     assert "locked/199.dat" in report
+
+
+def _write_script_config(tmp_path: Path, name: str, backup_root: str) -> Path:
+    path = tmp_path / name
+    path.write_text(
+        f'profile_name: "laptop-a"\nbackup_root: "{backup_root}"\n',
+        encoding="utf-8",
+    )
+    return path
+
+
+def _only_report(out_dir: Path) -> str:
+    reports = list(out_dir.glob("profile-summary-*.md"))
+    assert len(reports) == 1
+    return reports[0].read_text(encoding="utf-8")
+
+
+def test_main_honours_drive_backup_config_env_var(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_path = _write_script_config(tmp_path, "env.yaml", "/env-profile")
+    monkeypatch.setenv("DRIVE_BACKUP_CONFIG", str(config_path))
+    monkeypatch.setattr(
+        summary_script, "scan", lambda config: iter([_entry("env-file.txt", 10)])
+    )
+    out_dir = tmp_path / "out"
+    monkeypatch.setattr(sys, "argv", ["generate_summary.py", "--out", str(out_dir)])
+
+    summary_script.main()
+
+    report = _only_report(out_dir)
+    assert "**Backup root:** `/env-profile`" in report
+    assert "env-file.txt" in report
+
+
+def test_main_prefers_explicit_config_flag_over_env_var(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flag_config = _write_script_config(tmp_path, "flag.yaml", "/flag-profile")
+    env_config = _write_script_config(tmp_path, "env.yaml", "/env-profile")
+    monkeypatch.setenv("DRIVE_BACKUP_CONFIG", str(env_config))
+    monkeypatch.setattr(
+        summary_script, "scan", lambda config: iter([_entry("flag-file.txt", 10)])
+    )
+    out_dir = tmp_path / "out"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["generate_summary.py", "--config", str(flag_config), "--out", str(out_dir)],
+    )
+
+    summary_script.main()
+
+    report = _only_report(out_dir)
+    assert "**Backup root:** `/flag-profile`" in report
+    assert "/env-profile" not in report
