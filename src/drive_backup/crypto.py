@@ -93,16 +93,6 @@ def load_or_generate_key(key_path: str) -> tuple[bytes, bool]:
     return key, True
 
 
-def format_key_display(key: bytes, key_path: str | None = None) -> dict[str, str]:
-    """Return display helpers for a key."""
-    expanded = os.path.expanduser(key_path) if key_path else ""
-    return {
-        "hex": key.hex(),
-        "base64": base64.b64encode(key).decode("ascii"),
-        "path": expanded,
-    }
-
-
 def encrypt_file(plaintext_path: str, ciphertext_path: str, key: bytes) -> None:
     """Encrypt a file with AES-GCM, writing FILE_VERSION + nonce + ciphertext."""
     if len(key) != KEY_BYTES:

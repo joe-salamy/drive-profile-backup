@@ -161,43 +161,32 @@ class BackupEngine:
         self._manifest_dirty: bool = False
         self._last_manifest_checkpoint_at: float = time.monotonic()
         self._secrets_key: bytes | None = None
-        self._secrets_key_was_generated: bool = False
+        # Set when this run created the key; the CLI must show it to the user.
+        self.generated_secrets_key: bytes | None = None
 
-    def _ensure_secrets_key(self) -> bytes | None:
-        """Load or generate the secrets encryption key if needed."""
+    def _ensure_secrets_key(self) -> None:
+        """Load the secrets key, generating it unless this is a dry run."""
         if not self.config.encrypt_secrets:
-            return None
-        if self._secrets_key is not None:
-            return self._secrets_key
-        if self.dry_run:
-            # Dry-run: do not create key file; only load if present.
-            try:
-                from drive_backup import crypto
+            return
+        from drive_backup import crypto
 
-                key = crypto.load_key(self.config.secrets_key_path)
-                self._secrets_key = key
-                return key
-            except FileNotFoundError:
+        key_path = self.config.secrets_key_path
+        try:
+            if self.dry_run:
+                self._secrets_key = crypto.load_key(key_path)
+                return
+            self._secrets_key, generated = crypto.load_or_generate_key(key_path)
+        except (OSError, ValueError) as e:
+            if self.dry_run and isinstance(e, FileNotFoundError):
                 logger.info(
                     "Secrets key not found (dry-run); would be generated at %s",
-                    self.config.secrets_key_path,
+                    key_path,
                 )
-                return None
-            except (ImportError, OSError, ValueError) as e:
-                logger.error("Failed to load secrets key: %s", e)
-                return None
-        try:
-            from drive_backup import crypto
-
-            key, was_generated = crypto.load_or_generate_key(
-                self.config.secrets_key_path
-            )
-            self._secrets_key = key
-            self._secrets_key_was_generated = was_generated
-            return key
-        except (ImportError, OSError, ValueError) as e:
-            logger.error("Failed to load or generate secrets key: %s", e)
-            return None
+            else:
+                logger.error("Failed to load or generate secrets key: %s", e)
+            return
+        if generated:
+            self.generated_secrets_key = self._secrets_key
 
     def run(
         self,
@@ -260,7 +249,6 @@ class BackupEngine:
             raise
 
         if not self.dry_run:
-            self._maybe_print_generated_key()
             self._upload_manifest_snapshot()
         report = generate_report(self.stats)
         report_path = self._save_report(report)
@@ -483,59 +471,6 @@ class BackupEngine:
         self._save_manifest_progress()
         self._manifest_dirty = False
         self._last_manifest_checkpoint_at = now
-
-    def _maybe_print_generated_key(self) -> None:
-        """Print the newly generated secrets key with high visibility."""
-        if not self._secrets_key_was_generated or self._secrets_key is None:
-            return
-        if self.dry_run:
-            return
-        try:
-            from drive_backup import crypto
-
-            display = crypto.format_key_display(
-                self._secrets_key, self.config.secrets_key_path
-            )
-            hex_key = display["hex"]
-            b64_key = display["base64"]
-            path = display["path"]
-            from rich.console import Console
-            from rich.panel import Panel
-            from rich.text import Text
-
-            console = Console()
-            body = Text()
-            body.append(f"Path: {path}\n", style="bold")
-            body.append(f"Hex:   {hex_key}\n", style="cyan")
-            body.append(f"Base64: {b64_key}\n", style="green")
-            body.append("\n")
-            body.append(
-                "Without this key encrypted backups on Drive CANNOT be decrypted.\n",
-                style="bold red",
-            )
-            body.append(
-                "Store offline (USB, 1Password, print). This is shown ONLY once at generation.",
-                style="yellow",
-            )
-            panel = Panel(
-                body,
-                title="[bold red]NEW SECRETS ENCRYPTION KEY — COPY AND SAVE NOW[/]",
-                border_style="red",
-                expand=False,
-            )
-            console.print(panel)
-            logger.warning(
-                "NEW SECRETS ENCRYPTION KEY generated at %s — hex: %s base64: %s",
-                path,
-                hex_key,
-                b64_key,
-            )
-            logger.warning(
-                "Without this key encrypted backups on Drive CANNOT be decrypted. Store offline."
-            )
-        except Exception as e:  # noqa: BLE001
-            # Intentionally broad: display is best effort.
-            logger.warning("Failed to display generated secrets key: %s", e)
 
     def _upload_manifest_snapshot(self) -> None:
         if self.drive is None:

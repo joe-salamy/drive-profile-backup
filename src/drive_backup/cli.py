@@ -212,49 +212,19 @@ def main(argv: list[str] | None = None) -> None:
 
     # Handle key generation helper
     if args.generate_secrets_key:
-        from rich.panel import Panel
-        from rich.text import Text
-
         from drive_backup import crypto
 
         key_path = args.decrypt_key or config.secrets_key_path
         try:
             key, was_generated = crypto.load_or_generate_key(key_path)
-            display = crypto.format_key_display(key, key_path)
-            body = Text()
-            body.append(f"Path: {display['path']}\n", style="bold")
-            body.append(f"Hex:   {display['hex']}\n", style="cyan")
-            body.append(f"Base64: {display['base64']}\n", style="green")
-            body.append("\n")
-            body.append(
-                "Without this key encrypted backups on Drive CANNOT be decrypted.\n",
-                style="bold red",
-            )
-            body.append(
-                "Store offline (USB, 1Password, print). This is shown ONLY once at generation.",
-                style="yellow",
-            )
-            title = (
-                "[bold red]NEW SECRETS ENCRYPTION KEY — COPY AND SAVE NOW[/]"
-                if was_generated
-                else "[bold]Existing secrets key[/]"
-            )
-            panel = Panel(
-                body,
-                title=title,
-                border_style="red" if was_generated else "green",
-                expand=False,
-            )
-            console.print(panel)
-            if was_generated:
-                console.print("[green]New key generated and saved.[/]")
-            else:
-                console.print(
-                    "[yellow]Existing key displayed (no new key generated).[/]"
-                )
-        except Exception as e:
+        except (OSError, ValueError) as e:
             console.print(f"[red]Failed to generate/load secrets key:[/] {e}")
             raise SystemExit(1) from e
+        _print_key_panel(console, key, key_path, generated=was_generated)
+        if was_generated:
+            console.print("[green]New key generated and saved.[/]")
+        else:
+            console.print("[yellow]Existing key displayed (no new key generated).[/]")
         return
 
     console.print(f"[bold]Backup root:[/] {config.backup_root}")
@@ -407,6 +377,14 @@ def main(argv: list[str] | None = None) -> None:
         ) from interrupt
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        # Shown even when the run fails: files may already be encrypted with it.
+        if engine.generated_secrets_key is not None:
+            _print_key_panel(
+                console,
+                engine.generated_secrets_key,
+                config.secrets_key_path,
+                generated=True,
+            )
 
     # Print summary
     console.print()
@@ -415,6 +393,43 @@ def main(argv: list[str] | None = None) -> None:
     if errors:
         console.print(f"[red]Backup completed with errors:[/] {'; '.join(errors)}")
         raise SystemExit(EXIT_COMPLETED_WITH_ERRORS)
+
+
+def _print_key_panel(
+    console: Console, key: bytes, key_path: str, *, generated: bool
+) -> None:
+    """Show the secrets key; a newly generated one is shown only this once."""
+    import base64
+
+    from rich.panel import Panel
+    from rich.text import Text
+
+    body = Text()
+    body.append(f"Path: {os.path.expanduser(key_path)}\n", style="bold")
+    body.append(f"Hex:   {key.hex()}\n", style="cyan")
+    body.append(f"Base64: {base64.b64encode(key).decode('ascii')}\n", style="green")
+    body.append("\n")
+    body.append(
+        "Without this key encrypted backups on Drive CANNOT be decrypted.\n",
+        style="bold red",
+    )
+    body.append(
+        "Store offline (USB, 1Password, print). "
+        "This is shown ONLY once at generation.",
+        style="yellow",
+    )
+    console.print(
+        Panel(
+            body,
+            title=(
+                "[bold red]NEW SECRETS ENCRYPTION KEY — COPY AND SAVE NOW[/]"
+                if generated
+                else "[bold]Existing secrets key[/]"
+            ),
+            border_style="red" if generated else "green",
+            expand=False,
+        )
+    )
 
 
 def _print_summary(

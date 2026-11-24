@@ -100,6 +100,8 @@ class TestCliMain:
                 events.append(("advance", task_id))
 
         class FakeBackupEngine:
+            generated_secrets_key: bytes | None = None
+
             def __init__(
                 self,
                 config: Config,
@@ -326,6 +328,8 @@ class TestCliMain:
         )
 
         class FakeBackupEngine:
+            generated_secrets_key: bytes | None = None
+
             def __init__(
                 self,
                 config: Config,
@@ -378,6 +382,8 @@ class TestCliMain:
         )
 
         class FakeBackupEngine:
+            generated_secrets_key: bytes | None = None
+
             def __init__(
                 self,
                 config: Config,
@@ -639,6 +645,8 @@ def _run_main_with_engine(
     )
 
     class FakeBackupEngine:
+        generated_secrets_key: bytes | None = None
+
         def __init__(self, config: Config, **kwargs: object) -> None:
             pass
 
