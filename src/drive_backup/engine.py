@@ -663,6 +663,15 @@ class BackupEngine:
                 reason = f"{reason} (encrypted)"
 
         if not should_upload:
+            if (
+                reason == "skipped_md5_match"
+                and existing is not None
+                and not self.dry_run
+            ):
+                # Same bytes, new mtime: record it so the next run takes the
+                # mtime fast path instead of hashing this file again.
+                existing.mtime = file.mtime
+                self._manifest_dirty = True
             self.stats.files_skipped_dedup += 1
             if progress_callback:
                 progress_callback(file, ProgressEvent(ProgressKind.DEDUP, reason))

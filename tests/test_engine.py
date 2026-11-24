@@ -2132,3 +2132,45 @@ class TestBackupEngineEncryptionSwitch:
         assert entry.encrypted is True
         assert entry.drive_file_id == "new_court.env.enc"
         assert report["files_prune_failed"] == 0
+
+
+class TestBackupEngineMtimeRefresh:
+    def test_md5_match_records_new_mtime_so_next_run_skips_hashing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = tmp_path / "home"
+        write_tree(home, {"notes.txt": "same bytes"})
+        local = home / "notes.txt"
+        manifest_path = tmp_path / "state" / "manifest.json"
+        manifest = Manifest()
+        manifest.set(
+            relative_path="notes.txt",
+            md5=compute_md5(str(local)) or "",
+            size=local.stat().st_size,
+            mtime=local.stat().st_mtime - 100,  # touched since the last backup
+            drive_file_id="notes_id",
+            drive_parent_id="root",
+        )
+        manifest.save(str(manifest_path))
+        drive = _PruneExcludedDrive()
+        monkeypatch.setattr("drive_backup.drive_api.DriveAPI", lambda **_: drive)
+        config = Config(
+            profile_name="laptop-a",
+            backup_root=str(home),
+            exclude_dirs=[],
+            exclude_files=[],
+            manifest_path=str(manifest_path),
+        )
+        reasons: list[str] = []
+
+        def record(file: FileEntry, event: ProgressEvent) -> None:
+            reasons.append(event.reason)
+
+        for _ in range(2):
+            BackupEngine(config, collect_machine_state_snapshot=False).run(record)
+
+        assert reasons == ["skipped_md5_match", "skipped_mtime_match"]
+        assert drive.uploaded.count("notes.txt") == 0
+        entry = Manifest.load(str(manifest_path)).get("notes.txt")
+        assert entry is not None
+        assert entry.mtime == local.stat().st_mtime
