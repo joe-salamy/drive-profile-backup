@@ -132,6 +132,43 @@ def _run_catching(
         return None, str(error)
 
 
+def _resolved_tool_stdout(
+    executable: str,
+    args: Sequence[str],
+    *,
+    timeout: float,
+    runner: CommandRunner,
+    powershell: str | None,
+    wrapper_path: str,
+) -> tuple[str | None, str | None]:
+    """Return a shim-aware tool's stdout, or a diagnostic when it could not run.
+
+    A non-zero exit is not an error here: probes such as
+    ``git remote get-url origin`` fail measurably (no origin configured), so
+    callers read ``None`` stdout as "no value" and only report ``error``.
+    """
+    if powershell is None and Path(executable).suffix.lower() in {
+        ".ps1",
+        ".cmd",
+        ".bat",
+    }:
+        return None, "powershell.exe is unavailable for command shim"
+    try:
+        result = run_resolved_tool(
+            executable,
+            args,
+            timeout=timeout,
+            runner=runner,
+            powershell_executable=powershell or "powershell.exe",
+            wrapper_path=wrapper_path,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        return None, str(error)
+    if result.returncode != 0:
+        return None, None
+    return result.stdout, None
+
+
 def _powershell_argv(executable: str, script: str, *arguments: str) -> list[str]:
     return [
         executable,
@@ -634,6 +671,16 @@ def _unavailable_wsl_command() -> dict[str, object]:
     }
 
 
+def _decode_wsl_stdout(stdout: str) -> str:
+    """Recover text from wsl.exe UTF-16LE output decoded as UTF-8."""
+    return stdout.replace("\x00", "").lstrip("\ufeff\ufffd")
+
+
+def _command_did_not_execute(row: object) -> bool:
+    """True when a command row carries no exit status, i.e. it never ran."""
+    return isinstance(row, dict) and row.get("returncode") is None
+
+
 def _collect_wsl(
     powershell: str | None, runner: CommandRunner, wrapper_path: str
 ) -> CollectorResult:
@@ -714,7 +761,7 @@ def _collect_wsl(
         verbose_stdout = ""
     else:
         assert verbose is not None
-        verbose_stdout = verbose.stdout
+        verbose_stdout = _decode_wsl_stdout(verbose.stdout)
         if verbose.returncode != 0:
             warnings.append(_process_warning("wsl verbose list", verbose))
         elif verbose.stderr.strip():
@@ -722,7 +769,7 @@ def _collect_wsl(
                 _warning("wsl verbose list wrote to stderr", verbose.stderr.strip())
             )
 
-    decoded_names = quiet.stdout.replace("\x00", "").lstrip("\ufeff")
+    decoded_names = _decode_wsl_stdout(quiet.stdout)
     distributions = [
         line.strip().lstrip("* ").strip()
         for line in decoded_names.splitlines()
@@ -801,8 +848,12 @@ def _collect_wsl(
                 distro_warnings.append(f"{tool}: {warning}")
 
         if distro_warnings:
-            distro_failures += 1
             warnings.extend(f"{distribution}: {item}" for item in distro_warnings)
+        if all(
+            _command_did_not_execute(commands[key]) for key, _ in _WSL_BASE_COMMANDS
+        ):
+            # No base probe executed: the distribution could not be entered.
+            distro_failures += 1
         rows.append({"name": distribution, "commands": commands})
 
     payload = {
@@ -810,6 +861,10 @@ def _collect_wsl(
         "distribution_list_verbose": verbose_stdout,
         "distributions": rows,
     }
+    if distributions and distro_failures == len(distributions):
+        # Every distribution failed, so this inventory would overwrite the last
+        # good one with empty rows; report the failure and keep the previous file.
+        return payload, CollectorStatus.FAILED, warnings
     return payload, _status(1, int(bool(warnings))), warnings
 
 
@@ -824,13 +879,14 @@ def _collect_git_repos(
     backup_root = _git_repos_backup_root or str(Path.home())
     git = shutil.which("git")
     if git is None:
+        # Without git the inventory cannot be built; FAILED keeps the previous
+        # output instead of overwriting it with an empty repo list.
         return (
-            {"repos": [], "repo_count": 0, "github_count": 0, "git_available": False},
-            CollectorStatus.SUCCEEDED,
-            ["git executable not found — git_repos inventory empty"],
+            {},
+            CollectorStatus.FAILED,
+            ["git executable not found — git_repos inventory unavailable"],
         )
     code_root = Path(backup_root) / "Code"
-    # Also handle case where backup_root itself is Code (unlikely) — ensure we scan Code.
     if not code_root.is_dir():
         # No Code directory — nothing to inventory, but not a failure.
         return (
@@ -862,80 +918,74 @@ def _collect_git_repos(
     # Components that indicate ephemeral/generated and should be skipped entirely.
     ephemeral_parts = {"logs", ".tmp", ".tmp-pytest-clean", "omp-edge-profile"}
     for dirpath, dirnames, _ in os.walk(code_root, topdown=True, followlinks=False):
-        # Prune ephemeral / cache dirs early to avoid descending into huge trees.
-        # Also prune hidden ephemeral .git worktree leaves will be handled via .git detection below.
-        # Remove excluded dirnames in-place.
-        # Filter dirnames: skip known caches and ephemeral.
-        original_dirnames = list(dirnames)
+        # Prune caches and ephemeral trees in place so huge dirs are never walked.
         dirnames[:] = [
-            d for d in dirnames if d not in skip_dir_names and d not in ephemeral_parts
+            d
+            for d in dirnames
+            if d not in skip_dir_names
+            and d not in ephemeral_parts
+            and not d.endswith(".egg-info")
         ]
-        # Also skip any dirname that matches "*.egg-info"
-        dirnames[:] = [d for d in dirnames if not d.endswith(".egg-info")]
-        # Skip nested worktree detection: if any part of relative path contains ephemeral, prune.
-        try:
-            rel_dir = os.path.relpath(dirpath, backup_root).replace("\\", "/")
-        except ValueError:
-            rel_dir = dirpath
-        if any(part in ephemeral_parts for part in Path(rel_dir).parts):
-            dirnames[:] = []
+        # A .git *file* marks linked worktrees and submodules, so test the path.
+        git_marker = Path(dirpath) / ".git"
+        if not (git_marker.is_dir() or git_marker.is_file()):
             continue
-        # Check if this directory contains a .git dir (is a repo root)
-        if ".git" in original_dirnames:
-            git_dir = Path(dirpath) / ".git"
-            if git_dir.is_dir() or git_dir.is_file():
-                # This dirpath is a repo root.
-                relative_path = os.path.relpath(dirpath, backup_root).replace("\\", "/")
-                # Skip ephemeral nested repos (e.g., Code/open-law-notes/logs/omp-harness/... )
-                if any(part in ephemeral_parts for part in Path(relative_path).parts):
-                    continue
-                remote_url = ""
-                has_remote = False
-                has_github = False
-                branch = ""
-                sha = ""
-                # remote get-url origin
-                result, error = _run_catching(
-                    [git, "-C", dirpath, "remote", "get-url", "origin"],
-                    timeout=COMMAND_TIMEOUT,
-                    runner=runner,
-                )
-                if error is None and result is not None and result.returncode == 0:
-                    remote_url = result.stdout.strip()
-                    has_remote = bool(remote_url)
-                    has_github = "github.com" in remote_url.lower()
-                elif error is not None:
-                    warnings.append(f"{relative_path}: remote probe: {error}")
-                # branch
-                result2, error2 = _run_catching(
-                    [git, "-C", dirpath, "rev-parse", "--abbrev-ref", "HEAD"],
-                    timeout=COMMAND_TIMEOUT,
-                    runner=runner,
-                )
-                if error2 is None and result2 is not None and result2.returncode == 0:
-                    branch = result2.stdout.strip()
-                # sha
-                result3, error3 = _run_catching(
-                    [git, "-C", dirpath, "rev-parse", "HEAD"],
-                    timeout=COMMAND_TIMEOUT,
-                    runner=runner,
-                )
-                if error3 is None and result3 is not None and result3.returncode == 0:
-                    sha = result3.stdout.strip()
-                repos.append(
-                    {
-                        "relative_path": relative_path,
-                        "remote_url": remote_url,
-                        "has_remote": has_remote,
-                        "has_github": has_github,
-                        "branch": branch,
-                        "sha": sha,
-                    }
-                )
-                # Do not descend into this repo's subdirectories for further repo detection
-                # (nested .git worktrees inside logs are already pruned via ephemeral_parts).
-                # Keep dirnames pruned to avoid walking .git internals (already removed).
-                continue
+        # This dirpath is a repo root.
+        relative_path = os.path.relpath(dirpath, backup_root).replace("\\", "/")
+        remote_url = ""
+        has_remote = False
+        has_github = False
+        branch = ""
+        sha = ""
+        # remote get-url origin
+        remote_stdout, remote_error = _resolved_tool_stdout(
+            git,
+            ["-C", dirpath, "remote", "get-url", "origin"],
+            timeout=COMMAND_TIMEOUT,
+            runner=runner,
+            powershell=powershell,
+            wrapper_path=wrapper_path,
+        )
+        if remote_error is not None:
+            warnings.append(f"{relative_path}: remote probe: {remote_error}")
+        elif remote_stdout is not None:
+            remote_url = remote_stdout.strip()
+            has_remote = bool(remote_url)
+            has_github = "github.com" in remote_url.lower()
+        # branch
+        branch_stdout, _ = _resolved_tool_stdout(
+            git,
+            ["-C", dirpath, "rev-parse", "--abbrev-ref", "HEAD"],
+            timeout=COMMAND_TIMEOUT,
+            runner=runner,
+            powershell=powershell,
+            wrapper_path=wrapper_path,
+        )
+        if branch_stdout is not None:
+            branch = branch_stdout.strip()
+        # sha
+        sha_stdout, _ = _resolved_tool_stdout(
+            git,
+            ["-C", dirpath, "rev-parse", "HEAD"],
+            timeout=COMMAND_TIMEOUT,
+            runner=runner,
+            powershell=powershell,
+            wrapper_path=wrapper_path,
+        )
+        if sha_stdout is not None:
+            sha = sha_stdout.strip()
+        repos.append(
+            {
+                "relative_path": relative_path,
+                "remote_url": remote_url,
+                "has_remote": has_remote,
+                "has_github": has_github,
+                "branch": branch,
+                "sha": sha,
+            }
+        )
+        # Keep walking: nested repos (vendored checkouts, submodules) get their
+        # own entries so restore can re-create their .git too.
     # Sort for determinism
     repos.sort(key=lambda r: str(r["relative_path"]))
     github_count = sum(1 for r in repos if r["has_github"])
