@@ -1147,64 +1147,6 @@ class BackupEngine:
         if progress_callback:
             progress_callback(work.file, ProgressEvent(ProgressKind.ERROR))
 
-    # Compatibility shim for old tests that call _process_file directly.
-    # Preserves immediate persistence semantics for single-file tests.
-    def _process_file(
-        self,
-        file: FileEntry,
-        progress_callback: Callable[[FileEntry, ProgressEvent], None] | None = None,
-    ) -> None:
-        """Process a single file: check exclusions, dedup, upload. Legacy shim."""
-        work = self._prepare_upload(file, progress_callback)
-        if work is None:
-            return
-        # For legacy direct calls, we are not in concurrent mode; perform upload synchronously
-        # and immediately checkpoint.
-        try:
-            result = self._execute_upload(work)
-        except ManifestProgressError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            # Intentionally broad: recorded as a per-file error.
-            self._record_upload_error(work, exc, progress_callback)
-            return
-        try:
-            self._complete_upload(work, result, progress_callback)
-            # Immediate persistence for legacy path
-            self._manifest_dirty = True
-            self._save_manifest_progress()
-            self._manifest_dirty = False
-            self._last_manifest_checkpoint_at = time.monotonic()
-        except ManifestProgressError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            # Intentionally broad: recorded as a per-file error.
-            self._record_upload_error(work, exc, progress_callback)
-
-    def _upload_file(self, file: FileEntry, reason: str) -> None:
-        """Legacy manifest-mutating upload path. Retained for compatibility."""
-        # Reconstruct work and execute synchronously
-        existing = self.manifest.get(file.relative_path)
-        existing_id = None
-        if (
-            existing
-            and existing.drive_file_id
-            and reason in ("content_changed", "size_changed", "md5_error", "restored")
-        ):
-            existing_id = existing.drive_file_id
-        work = UploadWork(file=file, reason=reason, existing_drive_file_id=existing_id)
-        result = self._execute_upload(work)
-        md5 = result.md5 or compute_md5(file.path) or ""
-        self.manifest.set(
-            relative_path=file.relative_path,
-            md5=md5,
-            size=file.size,
-            mtime=file.mtime,
-            drive_file_id=result.drive_file_id,
-            drive_parent_id=result.drive_parent_id,
-        )
-        self._save_manifest_progress()
-
     def _record_upload(self, file: FileEntry) -> None:
         """Track an uploaded (or would-be-uploaded) file for reporting."""
         self.stats.uploaded_files.append(

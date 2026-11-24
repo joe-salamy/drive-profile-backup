@@ -123,9 +123,9 @@ snapshots, or saves the manifest.
 - **Manifest mutation happens on the main thread** from worker `UploadResult`s;
   workers never touch the manifest. Keep it that way — checkpointing is not
   thread-safe.
-- `_process_file` and `_upload_file` are compatibility shims kept for existing
-  tests. New behavior belongs in `_prepare_upload` / `_execute_upload` /
-  `_complete_upload`.
+- Per-file flow: `_prepare_upload` (main thread: skip/dedup decisions) →
+  `_execute_upload` (worker: Drive I/O only) → `_complete_upload` (main
+  thread: manifest and stats).
 
 ## Conventions
 

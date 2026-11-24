@@ -33,6 +33,19 @@ class _FakeHttpError(Exception):
         self.resp = MagicMock(status=status)
 
 
+def _upload_one(engine: BackupEngine, entry: FileEntry) -> None:
+    """Run one file through the engine's prepare/execute/complete steps."""
+    work = engine._prepare_upload(entry)
+    assert work is not None
+    try:
+        result = engine._execute_upload(work)
+    except Exception as error:  # noqa: BLE001
+        engine._record_upload_error(work, error)
+        return
+    engine._complete_upload(work, result)
+    engine._save_manifest_progress()
+
+
 class TestFormatMtime:
     def test_zero_returns_empty(self) -> None:
         assert _format_mtime(0) == ""
@@ -545,7 +558,7 @@ class TestBackupEngineUploadErrors:
             mtime=stat.st_mtime,
         )
 
-        engine._process_file(entry)
+        _upload_one(engine, entry)
 
         assert engine.stats.files_skipped_error == 1
         assert len(engine.stats.error_files) == 1
@@ -585,7 +598,7 @@ class TestBackupEngineUploadErrors:
             mtime=stat.st_mtime,
         )
 
-        engine._process_file(entry)
+        _upload_one(engine, entry)
 
         assert engine.stats.files_skipped_error == 0
         assert engine.stats.error_files == []
@@ -623,7 +636,7 @@ class TestBackupEngineUploadErrors:
             mtime=stat.st_mtime,
         )
 
-        engine._process_file(entry)
+        _upload_one(engine, entry)
 
         loaded = Manifest.load(str(manifest_path))
         persisted = loaded.get("file.txt")
@@ -668,7 +681,7 @@ class TestBackupEngineUploadErrors:
             mtime=stat.st_mtime,
         )
 
-        engine._process_file(entry)
+        _upload_one(engine, entry)
 
         persisted = Manifest.load(str(tmp_path / "manifest.json")).get("file.txt")
         assert persisted is not None
@@ -708,7 +721,7 @@ class TestBackupEngineUploadErrors:
             mtime=stat.st_mtime,
         )
 
-        engine._process_file(entry)
+        _upload_one(engine, entry)
 
         persisted = Manifest.load(str(tmp_path / "manifest.json")).get("file.txt")
         assert persisted is not None
@@ -747,7 +760,7 @@ class TestBackupEngineUploadErrors:
             mtime=stat.st_mtime,
         )
 
-        engine._process_file(entry)
+        _upload_one(engine, entry)
 
         assert engine.stats.files_skipped_error == 1
         assert "lookup failed" in engine.stats.error_files[0].error
@@ -801,7 +814,7 @@ class TestBackupEngineUploadErrors:
             tmp_path, _FakeHttpError(404)
         )
 
-        engine._process_file(entry)
+        _upload_one(engine, entry)
 
         assert engine.stats.files_skipped_error == 0
         mock_drive.update_file.assert_called_once_with(
@@ -821,7 +834,7 @@ class TestBackupEngineUploadErrors:
             tmp_path, _FakeHttpError(403)
         )
 
-        engine._process_file(entry)
+        _upload_one(engine, entry)
 
         assert engine.stats.files_skipped_error == 1
         mock_drive.upload_file.assert_not_called()
