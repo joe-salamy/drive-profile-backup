@@ -1,0 +1,45 @@
+# RESTORE-ONLY: frozen archive of the inspiron-3535's old ~/restore tree. Restore with:
+#   drive-backup --config config.3535-restore-archive.yaml --restore --output ~/restore
+#
+# ~/restore held the 2026-09-01 restores of the Windows profile (restore/windows)
+# and the WSL home (restore/wsl). On 2026-11-24 an MD5 check found only ~0.7 GB of
+# it in "inspiron-3535-windows-archive"; 8.8 GB existed on Drive only as the live
+# "inspiron-3535" profile's copy (lost on a Linux edit or delete + prune) and the
+# rest was gone (trashed by the 2026-11-06 prune) or never matched. So the whole
+# tree (35,210 files, 10.7 GB, 170 secrets as *.enc) was uploaded once into
+# "Computer Backups/inspiron-3535-restore-archive" (backup_root was /home/joesa/restore
+# for that run), every local file's MD5 matched the manifest, 335 Drive copies were
+# spot-checked by MD5, and ~/restore was deleted locally.
+#
+# Never run a backup with this config. backup_root points nowhere on purpose, so a
+# run finds no files, uploads nothing and skips pruning; prune_protected_paths keeps
+# every file on Drive even if --prune* ever runs against this manifest.
+backup_root: "/nonexistent/inspiron-3535-restore-archive"
+prune_protected_paths:
+  - "*"
+
+# Archive everything, byte for byte: no exclusions or size limits. Secrets
+# (.ssh, .boto, .env, ...) are still uploaded encrypted as *.enc.
+exclude_dirs: []
+exclude_files: []
+exclude_path_patterns: []
+size_limits_by_type: {}
+max_file_size_mb: 100000
+exclude_symlinks: true
+
+profile_name: "inspiron-3535-restore-archive"
+drive_parent_folder_name: "Computer Backups"
+
+# Manifest auto-derives to
+# ~/.drive-backup/profiles/inspiron-3535-restore-archive/manifest.json; a fresh
+# machine downloads it from the archive folder's _meta/manifest.json.
+credentials_path: "credentials.json"
+token_path: "~/.drive-backup/token.json"
+secrets_key_path: "~/.drive-backup/secrets.key"
+
+machine_state_collectors: []
+
+resumable_threshold_mb: 5
+upload_workers: 16
+max_retries: 8
+writes_per_second: 0

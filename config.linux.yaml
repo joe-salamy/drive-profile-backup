@@ -80,7 +80,7 @@ exclude_dirs:
   - "node24" # 205M standalone Node — re-downloadable
   - ".grip" # 2.4M grip cache — re-downloadable
   - ".npm-global" # 444K npm global prefix — re-downloadable
-  - "restore" # Restored Windows/WSL archives — already on Drive; pruned so its 18k files aren't walked
+  - "restore" # Restore target for the archive profiles (config.3535-*-archive.yaml); already on Drive, never walked
   # Chromium/Electron caches (Termius, Slack, Bitwarden). Names are case-sensitive,
   # so "cache" above does not catch these.
   - "Cache"
@@ -168,7 +168,7 @@ exclude_path_patterns:
   - ".config/google-chrome-for-testing/*" # 42M browser cache — re-downloadable
   - ".config/discord/*" # 666M Electron cache — re-downloadable
   - ".mozilla/firefox/*/storage/*" # 384M site storage; bookmarks/history (places.sqlite) kept
-  - "restore/*" # 11G restored Windows/WSL archives — already on Drive
+  - "restore/*" # Restored archives (see exclude_dirs) — already on Drive
   - "opt/*" # REAPER/DecentSampler installs — re-downloadable
   - "go/*" # Go module cache and built binaries (go install)
   - ".atuin/bin/*" # atuin binary — re-downloadable

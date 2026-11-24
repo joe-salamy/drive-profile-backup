@@ -28,6 +28,10 @@ and give each laptop its own default via the env var or a local (gitignored)
 `config.3535-windows-archive.yaml` is restore-only: it points at the frozen
 Drive folder holding the 3535's Windows-only files
 (`drive-backup --config config.3535-windows-archive.yaml --restore --output PATH`).
+`config.3535-restore-archive.yaml` is the same kind of frozen archive: the 3535's
+old `~/restore` tree (the 2026-09-01 restores of its Windows profile and WSL home),
+uploaded once on 2026-11-24 and then deleted locally. Never run a backup or prune
+with it; restore with `--config config.3535-restore-archive.yaml --restore --output PATH`.
 
 Edit `config.yaml` before running a backup:
 
