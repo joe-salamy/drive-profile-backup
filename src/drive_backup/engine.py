@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import logging
 import os
@@ -113,7 +114,6 @@ class UploadResult:
     md5: str
     drive_file_id: str
     drive_parent_id: str
-    encrypted: bool = False
     replace_error: str = ""
 
 
@@ -621,7 +621,7 @@ class BackupEngine:
                 progress_callback(file, ProgressEvent(ProgressKind.SKIPPED))
             return None
 
-        is_encrypted = bool(getattr(file, "encrypted", False))
+        is_encrypted = file.encrypted
 
         # Encrypted files require a key (except dry-run where we simulate)
         if is_encrypted and self._secrets_key is None and not self.dry_run:
@@ -648,10 +648,10 @@ class BackupEngine:
         # Dedup check (plaintext MD5 for encrypted files as well)
         should_upload, reason = needs_upload(file, self.manifest)
 
-        # If encrypted flag mismatches stored entry, force re-upload (either direction:
-        # plaintext->encrypted or encrypted->plaintext, Drive filename changes).
-        existing_entry = self.manifest.get(file.relative_path)
-        if existing_entry is not None and existing_entry.encrypted != is_encrypted:
+        # An encryption flip renames the Drive copy (*.enc), so upload anew.
+        existing = self.manifest.get(file.relative_path)
+        encryption_flipped = existing is not None and existing.encrypted != is_encrypted
+        if encryption_flipped:
             should_upload = True
             reason = "content_changed"
 
@@ -682,21 +682,14 @@ class BackupEngine:
                 )
             return None
 
-        # Snapshot existing Drive ID for direct-update path.
-        # Do not reuse ID when encrypted flag changed — Drive filename differs (*.enc).
-        existing = self.manifest.get(file.relative_path)
+        # A manifest entry that still needs uploading has changed or was
+        # restored: update its Drive file in place, unless the name changed.
         existing_drive_file_id: str | None = None
         replaced_drive_file_id: str | None = None
-        if existing and existing.drive_file_id and existing.encrypted != is_encrypted:
-            replaced_drive_file_id = existing.drive_file_id
-        if existing and existing.drive_file_id and existing.encrypted == is_encrypted:
-            base_reason = reason.split(" (")[0]
-            if base_reason in (
-                "content_changed",
-                "size_changed",
-                "md5_error",
-                "restored",
-            ):
+        if existing is not None and existing.drive_file_id:
+            if encryption_flipped:
+                replaced_drive_file_id = existing.drive_file_id
+            else:
                 existing_drive_file_id = existing.drive_file_id
         return UploadWork(
             file=file,
@@ -711,10 +704,10 @@ class BackupEngine:
         local_path: str,
         parent_id: str,
         existing_drive_file_id: str | None,
-        resumable: bool,
     ) -> dict[str, Any]:
         """Update the known Drive file, reconcile a same-name orphan, or upload new."""
         assert self.drive is not None
+        resumable = os.path.getsize(local_path) > self.config.resumable_threshold_bytes
         if existing_drive_file_id:
             try:
                 return self.drive.update_file(
@@ -755,97 +748,45 @@ class BackupEngine:
                     replaced_id,
                     exc,
                 )
-                return UploadResult(
-                    md5=result.md5,
-                    drive_file_id=result.drive_file_id,
-                    drive_parent_id=result.drive_parent_id,
-                    encrypted=result.encrypted,
-                    replace_error=str(exc),
-                )
+                return dataclasses.replace(result, replace_error=str(exc))
         return result
 
     def _put_work(self, work: UploadWork) -> UploadResult:
-        """Perform folder resolution and Drive I/O for a single file."""
+        """Resolve the Drive folder and upload one file (secrets as *.enc)."""
         assert self.drive is not None
         file = work.file
-
-        # Encrypted path — encrypt to temp file and upload as *.enc
-        if work.is_encrypted:
-            assert (
-                self._secrets_key is not None
-            ), "secrets key required for encrypted upload"
-            # Normalize Windows long path prefix for reading
-            plaintext_path = file.path
-            plaintext_path = plaintext_path.removeprefix("\\\\?\\")
-            # Determine Drive parent (original relative dir, no .enc)
-            rel_dir = os.path.dirname(file.relative_path)
-            if rel_dir:
-                path_parts = rel_dir.split("/")
-                parent_id = self.drive.ensure_folder_path(
-                    path_parts, self._root_folder_id
-                )
-            else:
-                parent_id = self._root_folder_id
-            # Encrypted filename is original basename + .enc
-            base_name = os.path.basename(file.relative_path)
-            if base_name.endswith(".enc"):
-                filename_enc = base_name
-            else:
-                filename_enc = base_name + ".enc"
-            # Create temp ciphertext file with correct Drive name
-            tmpdir: str | None = None
-            enc_path: str | None = None
-            try:
-                tmpdir = tempfile.mkdtemp(prefix="enc-")
-                enc_path = os.path.join(tmpdir, filename_enc)
-                from drive_backup import crypto
-
-                crypto.encrypt_file(plaintext_path, enc_path, self._secrets_key)
-                resumable = (
-                    os.path.getsize(enc_path) > self.config.resumable_threshold_bytes
-                )
-                result = self._put_file(
-                    enc_path, parent_id, work.existing_drive_file_id, resumable
-                )
-                # Use plaintext MD5 for manifest dedup (Drive md5 is ciphertext)
-                md5_plain = compute_md5(plaintext_path) or ""
-                drive_file_id = str(result.get("id", ""))
-                return UploadResult(
-                    md5=md5_plain,
-                    drive_file_id=drive_file_id,
-                    drive_parent_id=parent_id,
-                    encrypted=True,
-                )
-            finally:
-                if enc_path is not None:
-                    try:
-                        os.unlink(enc_path)
-                    except OSError:
-                        pass
-                if tmpdir is not None:
-                    try:
-                        os.rmdir(tmpdir)
-                    except OSError:
-                        pass
-        # Non-encrypted path — original logic
-        # Determine the parent folder on Drive
         rel_dir = os.path.dirname(file.relative_path)
-        if rel_dir:
-            path_parts = rel_dir.split("/")
-            parent_id = self.drive.ensure_folder_path(path_parts, self._root_folder_id)
-        else:
-            parent_id = self._root_folder_id
-
-        resumable = file.size > self.config.resumable_threshold_bytes
-
-        result = self._put_file(
-            file.path, parent_id, work.existing_drive_file_id, resumable
+        parent_id = (
+            self.drive.ensure_folder_path(rel_dir.split("/"), self._root_folder_id)
+            if rel_dir
+            else self._root_folder_id
         )
+        if not work.is_encrypted:
+            result = self._put_file(file.path, parent_id, work.existing_drive_file_id)
+            return UploadResult(
+                md5=result.get("md5Checksum", ""),
+                drive_file_id=str(result.get("id", "")),
+                drive_parent_id=parent_id,
+            )
 
-        md5 = result.get("md5Checksum", "")
-        drive_file_id = str(result.get("id", ""))
+        assert self._secrets_key is not None, "secrets key required for encryption"
+        from drive_backup import crypto
+
+        # The ciphertext's file name becomes its Drive name.
+        enc_name = os.path.basename(file.relative_path)
+        if not enc_name.endswith(".enc"):
+            enc_name += ".enc"
+        with tempfile.TemporaryDirectory(
+            prefix="enc-", ignore_cleanup_errors=True
+        ) as tmpdir:
+            enc_path = os.path.join(tmpdir, enc_name)
+            crypto.encrypt_file(file.path, enc_path, self._secrets_key)
+            result = self._put_file(enc_path, parent_id, work.existing_drive_file_id)
+        # Drive's md5 covers the ciphertext; dedup compares plaintext.
         return UploadResult(
-            md5=md5, drive_file_id=drive_file_id, drive_parent_id=parent_id
+            md5=compute_md5(file.path) or "",
+            drive_file_id=str(result.get("id", "")),
+            drive_parent_id=parent_id,
         )
 
     def _complete_upload(
@@ -856,12 +797,7 @@ class BackupEngine:
     ) -> None:
         """Apply Drive result to manifest/stats/progress on the main thread."""
         file = work.file
-        md5 = result.md5
-        if not md5:
-            # For encrypted, compute plaintext MD5; for others, file.path
-            norm = file.path
-            norm = norm.removeprefix("\\\\?\\")
-            md5 = compute_md5(norm) or ""
+        md5 = result.md5 or compute_md5(file.path) or ""
 
         self.manifest.set(
             relative_path=file.relative_path,
@@ -870,12 +806,12 @@ class BackupEngine:
             mtime=file.mtime,
             drive_file_id=result.drive_file_id,
             drive_parent_id=result.drive_parent_id,
-            encrypted=work.is_encrypted or result.encrypted,
+            encrypted=work.is_encrypted,
         )
         self._manifest_dirty = True
         self.stats.files_uploaded += 1
         self.stats.bytes_uploaded += file.size
-        if work.is_encrypted or result.encrypted:
+        if work.is_encrypted:
             self.stats.files_encrypted_uploaded += 1
             self.stats.bytes_encrypted_uploaded += file.size
         if result.replace_error:
