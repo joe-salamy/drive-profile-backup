@@ -209,16 +209,77 @@ class BackupEngine:
         self.stats.start_time = time.time()
         backup_root_available = os.path.isdir(self.config.backup_root)
 
-        # Load manifest (unless --full forces re-upload)
-        if not self.full:
+        if self.full:
+            logger.info("Full mode: ignoring manifest, will re-upload everything")
+        else:
             self.manifest = Manifest.load(self.config.manifest_path)
             logger.info(
                 "Loaded manifest: %d existing entries", len(self.manifest.entries)
             )
-        else:
-            logger.info("Full mode: ignoring manifest, will re-upload everything")
 
-        if self.collect_machine_state_snapshot and backup_root_available:
+        if self.collect_machine_state_snapshot:
+            self._refresh_machine_state(backup_root_available)
+
+        if not self.dry_run:
+            self._connect_drive()
+
+        self._manifest_dirty = False
+        self._last_manifest_checkpoint_at = time.monotonic()
+        self._ensure_secrets_key()
+
+        try:
+            if self.dry_run:
+                for file_entry in scan(self.config):
+                    self._prepare_scanned(file_entry, progress_callback)
+            else:
+                self._upload_all(progress_callback)
+            self._run_prune(backup_root_available)
+            self.stats.end_time = time.time()
+            if not self.dry_run:
+                self._flush_manifest()
+        except KeyboardInterrupt:
+            if not self.dry_run:
+                try:
+                    self._flush_manifest()
+                except ManifestProgressError as error:
+                    logger.error("Final checkpoint after interrupt failed: %s", error)
+            raise
+        except ManifestProgressError:
+            if not self.stats.end_time:
+                self.stats.end_time = time.time()
+            # The local report still records what happened; Drive uploads of
+            # the snapshot and report are skipped.
+            try:
+                self._save_report(generate_report(self.stats))
+            except Exception as report_error:  # noqa: BLE001
+                # Intentionally broad: must not mask the checkpoint error.
+                logger.warning("Failed to save report: %s", report_error)
+            raise
+
+        if not self.dry_run:
+            self._maybe_print_generated_key()
+            self._upload_manifest_snapshot()
+        report = generate_report(self.stats)
+        report_path = self._save_report(report)
+        if not self.dry_run:
+            self._upload_report(report_path)
+        return report
+
+    def _refresh_machine_state(self, backup_root_available: bool) -> None:
+        """Regenerate inventories; a failed collector's output is prune-protected."""
+        if not backup_root_available:
+            self.stats.machine_state_collectors = [
+                CollectorOutcome(
+                    name="snapshot",
+                    status=CollectorStatus.FAILED,
+                    output_file=None,
+                    warnings=(
+                        "Backup root is unavailable; machine-state refresh skipped",
+                    ),
+                    previous_output_retained=False,
+                )
+            ]
+        else:
             self.stats.machine_state_refreshed = True
             try:
                 self.stats.machine_state_collectors = collect_machine_state(
@@ -228,11 +289,9 @@ class BackupEngine:
                 # Intentionally broad: refresh must never abort the backup.
                 warning = f"Unexpected machine-state refresh failure: {error}"
                 logger.warning(warning)
-                failed_names = [*self.config.machine_state_collectors, "snapshot"]
                 self.stats.machine_state_collectors = []
-                for name in failed_names:
-                    filename = "snapshot.json" if name == "snapshot" else f"{name}.json"
-                    relative_path = f"{MACHINE_STATE_DIRECTORY}/{filename}"
+                for name in [*self.config.machine_state_collectors, "snapshot"]:
+                    relative_path = _machine_state_path(name)
                     retained = os.path.isfile(
                         os.path.join(self.config.backup_root, *relative_path.split("/"))
                     )
@@ -245,424 +304,153 @@ class BackupEngine:
                             previous_output_retained=retained,
                         )
                     )
-        elif self.collect_machine_state_snapshot:
-            self.stats.machine_state_collectors = [
-                CollectorOutcome(
-                    name="snapshot",
-                    status=CollectorStatus.FAILED,
-                    output_file=None,
-                    warnings=(
-                        "Backup root is unavailable; machine-state refresh skipped",
-                    ),
-                    previous_output_retained=False,
-                )
-            ]
 
         for outcome in self.stats.machine_state_collectors:
             if outcome.status is CollectorStatus.FAILED:
-                filename = (
-                    "snapshot.json"
-                    if outcome.name == "snapshot"
-                    else f"{outcome.name}.json"
-                )
-                self._prune_protected_paths.add(f"{MACHINE_STATE_DIRECTORY}/{filename}")
+                self._prune_protected_paths.add(_machine_state_path(outcome.name))
 
-        # Authenticate to Drive (unless dry-run)
-        if not self.dry_run:
-            from drive_backup.drive_api import DriveAPI
+    def _connect_drive(self) -> None:
+        """Authenticate, resolve the profile folder, and seed a fresh manifest."""
+        from drive_backup.drive_api import DriveAPI
 
-            self.drive = DriveAPI(
-                credentials_path=self.config.credentials_path,
-                token_path=self.config.token_path,
-                writes_per_second=self.config.writes_per_second,
-                max_retries=self.config.max_retries,
-            )
-            self.drive.authenticate()
-            self._root_folder_id = self._resolve_backup_folder()
-            self.stats.drive_folder_id = self._root_folder_id
-            self.stats.drive_folder_url = (
-                f"https://drive.google.com/drive/folders/{self._root_folder_id}"
-            )
-            self._maybe_download_manifest_snapshot()
+        self.drive = DriveAPI(
+            credentials_path=self.config.credentials_path,
+            token_path=self.config.token_path,
+            writes_per_second=self.config.writes_per_second,
+            max_retries=self.config.max_retries,
+        )
+        self.drive.authenticate()
+        self._root_folder_id = self._resolve_backup_folder()
+        self.stats.drive_folder_id = self._root_folder_id
+        self.stats.drive_folder_url = (
+            f"https://drive.google.com/drive/folders/{self._root_folder_id}"
+        )
+        self._maybe_download_manifest_snapshot()
 
-        # Init checkpoint tracking for this run
-        self._manifest_dirty = False
-        self._last_manifest_checkpoint_at = time.monotonic()
+    def _prepare_scanned(
+        self,
+        file: FileEntry,
+        progress_callback: Callable[[FileEntry, ProgressEvent], None] | None,
+    ) -> UploadWork | None:
+        """Count a scanned file and return its upload work, if any."""
+        self.stats.files_scanned += 1
+        self._note_scanned(file)
+        return self._prepare_upload(file, progress_callback)
 
-        # Ensure secrets encryption key is ready (no-op if disabled or dry-run missing)
-        self._ensure_secrets_key()
+    def _upload_all(
+        self,
+        progress_callback: Callable[[FileEntry, ProgressEvent], None] | None,
+    ) -> None:
+        """Scan and upload with at most 2 * upload_workers uploads in flight.
 
-        # Scan and process files
-        if self.dry_run:
-            for file_entry in scan(self.config):
-                self.stats.files_scanned += 1
-                self._note_scanned(file_entry)
-                # _prepare_upload handles skips/dedup/dry-run accounting
-                self._prepare_upload(file_entry, progress_callback)
-            # prune handling for dry-run (serial, no checkpoint)
-            if self.prune:
-                if self.full:
-                    self.stats.prune_skipped_reason = (
-                        "Skipped prune because --full ignores the manifest"
-                    )
-                elif not backup_root_available:
-                    self.stats.prune_skipped_reason = (
-                        "Skipped prune because backup root is unavailable"
-                    )
-                elif not self.dry_run and self.stats.files_skipped_error > 0:
-                    self.stats.prune_skipped_reason = (
-                        "Skipped prune because backup had file or upload errors"
-                    )
-                else:
-                    self._prune_stale_manifest_entries()
-            self._maybe_prune_excluded(backup_root_available)
-            self.stats.end_time = time.time()
-            # Dry-run never saves manifest or uploads snapshot/report
-            report = generate_report(self.stats)
-            report_dir = os.path.join(
-                os.path.dirname(os.path.expanduser(self.config.manifest_path)),
-                "reports",
-            )
-            os.makedirs(report_dir, exist_ok=True)
-            timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H-%M-%S")
-            prefix = "dry-run-" if self.dry_run else ""
-            report_path = os.path.join(report_dir, f"{prefix}backup-{timestamp}.json")
-            save_report(report, report_path)
-            logger.info("Report saved to %s", report_path)
-            return report
-
-        # Non-dry-run: concurrent pipeline
+        Results are applied to the manifest on this thread. On any exception
+        (Ctrl+C, a failed checkpoint), queued uploads are cancelled and the
+        running ones finish and are recorded before it propagates.
+        """
         futures: dict[Future[UploadResult], UploadWork] = {}
-        executor: ThreadPoolExecutor | None = None
-        final_checkpoint_failed = False
-        try:
-            executor = ThreadPoolExecutor(max_workers=self.config.upload_workers)
-            # Wrap scan/upload loop to handle KeyboardInterrupt and checkpoint errors
+        max_in_flight = 2 * self.config.upload_workers
+        with ThreadPoolExecutor(max_workers=self.config.upload_workers) as executor:
             try:
                 for file_entry in scan(self.config):
-                    self.stats.files_scanned += 1
-                    self._note_scanned(file_entry)
-                    # Prepare upload work (handles skips/dedup)
-                    work = self._prepare_upload(file_entry, progress_callback)
-                    if work is None:
-                        # Check periodic checkpoint after skip/dedup
-                        try:
-                            self._maybe_save_manifest_progress()
-                        except ManifestProgressError:
-                            # Fatal: cancel pending, wait for running, propagate
-                            for f in list(futures.keys()):
-                                f.cancel()
-                            if futures:
-                                wait(list(futures.keys()))
-                            raise
-                        continue
-
-                    # Submit to worker pool
-                    future = executor.submit(self._execute_upload, work)
-                    futures[future] = work
-
-                    # Non-blockingly drain completed futures after each submission
-                    done_now = [f for f in list(futures.keys()) if f.done()]
-                    for fut in done_now:
-                        w = futures.pop(fut)
-                        try:
-                            result = fut.result()
-                        except Exception as exc:  # noqa: BLE001
-                            # Intentionally broad: recorded as a per-file error.
-                            self._record_upload_error(w, exc, progress_callback)
-                        else:
-                            try:
-                                self._complete_upload(w, result, progress_callback)
-                            except ManifestProgressError:
-                                for ff in list(futures.keys()):
-                                    ff.cancel()
-                                if futures:
-                                    wait(list(futures.keys()))
-                                raise
-                    try:
-                        self._maybe_save_manifest_progress()
-                    except ManifestProgressError:
-                        for f in list(futures.keys()):
-                            f.cancel()
-                        if futures:
-                            wait(list(futures.keys()))
-                        raise
-
-                    # Enforce bound: at most 2*workers in-flight
-                    while len(futures) >= 2 * self.config.upload_workers:
-                        # Use remaining checkpoint interval as timeout
-                        now = time.monotonic()
-                        elapsed = now - self._last_manifest_checkpoint_at
-                        remaining = MANIFEST_CHECKPOINT_INTERVAL_SECONDS - elapsed
-                        timeout: float | None = None
-                        if self._manifest_dirty:
-                            timeout = max(0.0, remaining)
-                        # Wait for at least one completion
-                        if timeout is not None:
-                            done_set, _ = wait(
-                                list(futures.keys()),
-                                timeout=timeout,
-                                return_when=FIRST_COMPLETED,
-                            )
-                            if not done_set:
-                                # Timeout -> flush checkpoint
-                                try:
-                                    self._maybe_save_manifest_progress()
-                                except ManifestProgressError:
-                                    for f in list(futures.keys()):
-                                        f.cancel()
-                                    if futures:
-                                        wait(list(futures.keys()))
-                                    raise
-                                continue
-                        else:
-                            done_set, _ = wait(
-                                list(futures.keys()), return_when=FIRST_COMPLETED
-                            )
-                        for fut in done_set:
-                            w = futures.pop(fut)
-                            try:
-                                result = fut.result()
-                            except Exception as exc:  # noqa: BLE001
-                                # Intentionally broad: recorded as a per-file error.
-                                self._record_upload_error(w, exc, progress_callback)
-                            else:
-                                try:
-                                    self._complete_upload(w, result, progress_callback)
-                                except ManifestProgressError:
-                                    for ff in list(futures.keys()):
-                                        ff.cancel()
-                                    if futures:
-                                        wait(list(futures.keys()))
-                                    raise
-                        try:
-                            self._maybe_save_manifest_progress()
-                        except ManifestProgressError:
-                            for f in list(futures.keys()):
-                                f.cancel()
-                            if futures:
-                                wait(list(futures.keys()))
-                            raise
-
-                # Scan finished: drain remaining futures with checkpoint timeout
+                    work = self._prepare_scanned(file_entry, progress_callback)
+                    if work is not None:
+                        futures[executor.submit(self._execute_upload, work)] = work
+                    self._apply_finished(
+                        futures, [f for f in futures if f.done()], progress_callback
+                    )
+                    self._maybe_save_manifest_progress()
+                    while len(futures) >= max_in_flight:
+                        self._wait_for_uploads(futures, progress_callback)
                 while futures:
-                    now = time.monotonic()
-                    elapsed = now - self._last_manifest_checkpoint_at
-                    remaining = MANIFEST_CHECKPOINT_INTERVAL_SECONDS - elapsed
-                    timeout = None
-                    if self._manifest_dirty:
-                        timeout = max(0.0, remaining)
-                    if timeout is not None:
-                        done_set, _ = wait(
-                            list(futures.keys()),
-                            timeout=timeout,
-                            return_when=FIRST_COMPLETED,
-                        )
-                        if not done_set:
-                            try:
-                                self._maybe_save_manifest_progress()
-                            except ManifestProgressError:
-                                for f in list(futures.keys()):
-                                    f.cancel()
-                                if futures:
-                                    wait(list(futures.keys()))
-                                raise
-                            continue
-                    else:
-                        done_set, _ = wait(
-                            list(futures.keys()), return_when=FIRST_COMPLETED
-                        )
-                    for fut in done_set:
-                        w = futures.pop(fut)
-                        try:
-                            result = fut.result()
-                        except Exception as exc:  # noqa: BLE001
-                            # Intentionally broad: recorded as a per-file error.
-                            self._record_upload_error(w, exc, progress_callback)
-                        else:
-                            try:
-                                self._complete_upload(w, result, progress_callback)
-                            except ManifestProgressError:
-                                for ff in list(futures.keys()):
-                                    ff.cancel()
-                                if futures:
-                                    wait(list(futures.keys()))
-                                raise
-                    try:
-                        self._maybe_save_manifest_progress()
-                    except ManifestProgressError:
-                        for f in list(futures.keys()):
-                            f.cancel()
-                        if futures:
-                            wait(list(futures.keys()))
-                        raise
-
-            except KeyboardInterrupt:
-                # Controlled interruption: flush dirty state, then propagate
-                # Cancel futures that have not started, wait for running
-                for f in list(futures.keys()):
-                    f.cancel()
-                if futures:
-                    # Wait for running to finish (they may still complete remote)
-                    wait(list(futures.keys()))
-                    # Drain any completed that we can apply? But after interrupt we should flush what we have.
-                    # Apply any that completed successfully before interrupt? We have already drained? For remaining, try to apply those that finished.
-                    for fut, w in list(futures.items()):
-                        if fut.done() and not fut.cancelled():
-                            try:
-                                result = fut.result()
-                            except Exception as exc:  # noqa: BLE001
-                                # Intentionally broad: recorded as a per-file error.
-                                self._record_upload_error(w, exc, progress_callback)
-                            else:
-                                try:
-                                    self._complete_upload(w, result, progress_callback)
-                                except ManifestProgressError:
-                                    # If flush fails during interrupt handling, we will handle in finally
-                                    pass
-                            futures.pop(fut, None)
-                # Force final checkpoint before propagating
-                try:
-                    self._maybe_save_manifest_progress(force=True)
-                    # If file doesn't exist but no dirty, ensure file exists
-                    if not os.path.exists(self.config.manifest_path):
-                        self._save_manifest_progress()
-                except ManifestProgressError:
-                    final_checkpoint_failed = True
-                raise
-            except ManifestProgressError:
-                final_checkpoint_failed = True
-                raise
-            finally:
-                # On normal exit, also ensure we attempt to flush if not already failed
-                # This covers the case where KeyboardInterrupt didn't happen but we are exiting normally
-                # But we also handle normal final checkpoint after prune outside this block
-                # Here we just ensure executor shutdown handling later
-                pass
-
-            # Prune phase: only after every upload future settles
-            if self.prune:
-                if self.full:
-                    self.stats.prune_skipped_reason = (
-                        "Skipped prune because --full ignores the manifest"
-                    )
-                elif not backup_root_available:
-                    self.stats.prune_skipped_reason = (
-                        "Skipped prune because backup root is unavailable"
-                    )
-                elif self.stats.files_skipped_error > 0:
-                    self.stats.prune_skipped_reason = (
-                        "Skipped prune because backup had file or upload errors"
-                    )
-                else:
-                    try:
-                        self._prune_stale_manifest_entries()
-                    except ManifestProgressError:
-                        final_checkpoint_failed = True
-                        raise
-            try:
-                self._maybe_prune_excluded(backup_root_available)
-            except ManifestProgressError:
-                final_checkpoint_failed = True
+                    self._wait_for_uploads(futures, progress_callback)
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                wait(futures)
+                self._apply_finished(futures, list(futures), progress_callback)
                 raise
 
-            self.stats.end_time = time.time()
+    def _wait_for_uploads(
+        self,
+        futures: dict[Future[UploadResult], UploadWork],
+        progress_callback: Callable[[FileEntry, ProgressEvent], None] | None,
+    ) -> None:
+        """Block until an upload finishes or a checkpoint falls due."""
+        timeout: float | None = None
+        if self._manifest_dirty:
+            elapsed = time.monotonic() - self._last_manifest_checkpoint_at
+            timeout = max(0.0, MANIFEST_CHECKPOINT_INTERVAL_SECONDS - elapsed)
+        done, _ = wait(futures, timeout=timeout, return_when=FIRST_COMPLETED)
+        self._apply_finished(futures, done, progress_callback)
+        self._maybe_save_manifest_progress()
 
-            # Final local checkpoint before snapshot
-            if not final_checkpoint_failed:
-                try:
-                    # Force flush dirty; also create file if missing even when not dirty
-                    if self._manifest_dirty:
-                        self._maybe_save_manifest_progress(force=True)
-                    elif not os.path.exists(self.config.manifest_path):
-                        self._save_manifest_progress()
-                    else:
-                        # Still ensure checkpoint interval flush? Force to clean state
-                        self._maybe_save_manifest_progress(force=True)
-                except ManifestProgressError:
-                    final_checkpoint_failed = True
-                    raise
-
-            # Save manifest already handled by checkpoint; but ensure stats end_time already set
-            # Print newly generated key before snapshot (high visibility, once only)
-            if not final_checkpoint_failed:
-                self._maybe_print_generated_key()
-            # Upload manifest snapshot (skip if final checkpoint failed)
-            if not final_checkpoint_failed:
-                self._upload_manifest_snapshot()
-            # Generate report
-            report = generate_report(self.stats)
-
-            # Save report locally
-            report_dir = os.path.join(
-                os.path.dirname(os.path.expanduser(self.config.manifest_path)),
-                "reports",
-            )
-            os.makedirs(report_dir, exist_ok=True)
-            timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H-%M-%S")
-            prefix = "dry-run-" if self.dry_run else ""
-            report_path = os.path.join(report_dir, f"{prefix}backup-{timestamp}.json")
-            save_report(report, report_path)
-            logger.info("Report saved to %s", report_path)
-
-            # Upload report to Drive (skip if final checkpoint failed)
-            if not final_checkpoint_failed and self.drive:
-                try:
-                    reports_folder_id = self.drive.get_or_create_folder(
-                        "_reports", self._root_folder_id
-                    )
-                    self.drive.upload_file(report_path, reports_folder_id)
-                    logger.info("Report uploaded to Drive/_reports/")
-                except Exception as e:  # noqa: BLE001
-                    # Intentionally broad: report upload is best effort.
-                    logger.warning("Report upload failed: %s", e)
-
-            return report
-
-        except ManifestProgressError:
-            # Propagate after ensuring we don't upload snapshot/report
-            # Still need to generate report locally? Plan says do not upload manifest/report after failed final checkpoint.
-            # But we should still save local report and set end_time, then re-raise?
-            # For now, ensure end_time set, generate report, save locally, but skip Drive uploads, then raise.
-            # However plan says "Do not upload the Drive manifest snapshot or report after a failed final checkpoint."
-            # It doesn't say to skip local report saving. We'll still save local report before raising.
-            if not hasattr(self.stats, "end_time") or self.stats.end_time == 0:
-                self.stats.end_time = time.time()
+    def _apply_finished(
+        self,
+        futures: dict[Future[UploadResult], UploadWork],
+        done: Iterable[Future[UploadResult]],
+        progress_callback: Callable[[FileEntry, ProgressEvent], None] | None,
+    ) -> None:
+        """Record finished uploads and drop them from ``futures``."""
+        for future in done:
+            work = futures.pop(future)
+            if future.cancelled():
+                continue
+            error = future.exception()
+            if error is None:
+                self._complete_upload(work, future.result(), progress_callback)
             else:
-                if self.stats.end_time == 0:
-                    self.stats.end_time = time.time()
-            # Attempt to save local report even after checkpoint failure? Keep consistent with earlier handling.
-            try:
-                report = generate_report(self.stats)
-                report_dir = os.path.join(
-                    os.path.dirname(os.path.expanduser(self.config.manifest_path)),
-                    "reports",
+                self._record_upload_error(work, error, progress_callback)
+
+    def _run_prune(self, backup_root_available: bool) -> None:
+        """Run the requested prune phases unless the scan cannot be trusted."""
+        if self.prune:
+            if self.full:
+                self.stats.prune_skipped_reason = (
+                    "Skipped prune because --full ignores the manifest"
                 )
-                os.makedirs(report_dir, exist_ok=True)
-                timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H-%M-%S")
-                prefix = "dry-run-" if self.dry_run else ""
-                report_path = os.path.join(
-                    report_dir, f"{prefix}backup-{timestamp}.json"
+            elif not backup_root_available:
+                self.stats.prune_skipped_reason = (
+                    "Skipped prune because backup root is unavailable"
                 )
-                save_report(report, report_path)
-                logger.info("Report saved to %s", report_path)
-            except Exception as report_error:  # noqa: BLE001
-                # Intentionally broad: must not mask the checkpoint error.
-                logger.warning("Failed to save report: %s", report_error)
-            raise
-        except KeyboardInterrupt:
-            # Ensure end_time and local report? For interrupt, we flushed, but should propagate KeyboardInterrupt
-            if self.stats.end_time == 0:
-                self.stats.end_time = time.time()
-            raise
-        finally:
-            if executor is not None:
-                try:
-                    executor.shutdown(wait=True, cancel_futures=True)
-                except TypeError:
-                    executor.shutdown(wait=True)
-                # If we are in normal path and haven't yet handled final checkpoint failure, the finally here already handled?
-                # The outer try's final checkpoint is inside the try, so this finally just cleans executor.
+            elif not self.dry_run and self.stats.files_skipped_error > 0:
+                self.stats.prune_skipped_reason = (
+                    "Skipped prune because backup had file or upload errors"
+                )
+            else:
+                self._prune_stale_manifest_entries()
+        self._maybe_prune_excluded(backup_root_available)
+
+    def _flush_manifest(self) -> None:
+        """Save pending manifest changes, creating the file if it is missing."""
+        if self._manifest_dirty or not os.path.exists(self.config.manifest_path):
+            self._manifest_dirty = True
+            self._maybe_save_manifest_progress(force=True)
+
+    def _save_report(self, report: BackupReport) -> str:
+        """Write the JSON report beside the manifest and return its path."""
+        report_dir = os.path.join(
+            os.path.dirname(os.path.expanduser(self.config.manifest_path)), "reports"
+        )
+        os.makedirs(report_dir, exist_ok=True)
+        timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H-%M-%S")
+        prefix = "dry-run-" if self.dry_run else ""
+        report_path = os.path.join(report_dir, f"{prefix}backup-{timestamp}.json")
+        save_report(report, report_path)
+        logger.info("Report saved to %s", report_path)
+        return report_path
+
+    def _upload_report(self, report_path: str) -> None:
+        """Copy the report to the profile's Drive _reports folder (best effort)."""
+        assert self.drive is not None
+        try:
+            reports_folder_id = self.drive.get_or_create_folder(
+                "_reports", self._root_folder_id
+            )
+            self.drive.upload_file(report_path, reports_folder_id)
+            logger.info("Report uploaded to Drive/_reports/")
+        except Exception as e:  # noqa: BLE001
+            # Intentionally broad: report upload is best effort.
+            logger.warning("Report upload failed: %s", e)
 
     def _resolve_backup_folder(self) -> str:
         """Return the Drive folder ID used as the backup root."""
@@ -1102,20 +890,14 @@ class BackupEngine:
         self._record_upload(file)
         if progress_callback:
             progress_callback(file, ProgressEvent(ProgressKind.UPLOADED, work.reason))
-        # Checkpoint may raise ManifestProgressError
-        # Caller decides when to flush; we don't auto-flush here to allow batching,
-        # but the outer loop will call _maybe_save after each completion.
-        # However to keep the contract that _complete marks dirty, we leave flush to caller.
 
     def _record_upload_error(
         self,
         work: UploadWork,
-        error: Exception,
+        error: BaseException,
         progress_callback: Callable[[FileEntry, ProgressEvent], None] | None = None,
     ) -> None:
         """Record a per-file upload failure."""
-        if isinstance(error, ManifestProgressError):
-            raise error
         if isinstance(error, FileNotFoundError) and not os.path.lexists(work.file.path):
             # Deleted after the scan (e.g. a data store compacting its files): nothing to
             # back up, and its successor is picked up next run. Not a failure.
@@ -1511,3 +1293,8 @@ def _format_mtime(mtime: float) -> str:
     if mtime == 0:
         return ""
     return datetime.fromtimestamp(mtime, tz=UTC).isoformat()
+
+
+def _machine_state_path(collector_name: str) -> str:
+    """Return the manifest key of a machine-state collector's output file."""
+    return f"{MACHINE_STATE_DIRECTORY}/{collector_name}.json"
