@@ -312,20 +312,22 @@ def main(argv: list[str] | None = None) -> None:
             )
             table.add_row("Git failed", str(result.get("git_failed", 0)))
         console.print(table)
-        if args.verbose and result["errors"]:
-            console.print(f"\n[red]{len(result['errors'])} files failed:[/]")
-            for restore_error in result["errors"]:
+        restore_errors = [*result["errors"], *result.get("git_errors", [])]
+        if not restore_errors:
+            return
+        if args.verbose:
+            console.print()
+            for restore_error in restore_errors:
                 console.print(
-                    f"  [red]{restore_error['relative_path']}: "
-                    f"{restore_error['error']}[/]"
+                    f"  {restore_error['relative_path']}: {restore_error['error']}",
+                    style="red",
+                    markup=False,
                 )
-        if args.verbose and result.get("git_errors"):
-            console.print(
-                f"\n[red]{len(result['git_errors'])} git clones failed/skipped:[/]"
-            )
-            for ge in result["git_errors"]:
-                console.print(f"  [red]{ge['relative_path']}: {ge['error']}[/]")
-        return
+        console.print(
+            f"[red]Restore completed with {len(restore_errors)} errors[/]"
+            + ("" if args.verbose else " (rerun with --verbose to list them)")
+        )
+        raise SystemExit(EXIT_COMPLETED_WITH_ERRORS)
 
     prune_enabled = args.prune or args.prune_trash
     prune_mode = "trash" if args.prune_trash else "flag"

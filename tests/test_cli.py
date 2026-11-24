@@ -480,6 +480,35 @@ class TestCliMain:
         assert "Files skipped (pruned)" in output
         assert "Files skipped (existing)" in output
 
+    def test_restore_with_failed_files_exits_with_errors(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        config = Config(
+            profile_name="laptop-a",
+            backup_root=str(tmp_path),
+            manifest_path=str(tmp_path / "manifest.json"),
+        )
+        result = {
+            "profile_name": "laptop-a",
+            "output_dir": str(tmp_path / "restored"),
+            "files_restored": 0,
+            "files_skipped_pruned": 0,
+            "files_skipped_existing": 0,
+            "files_failed": 1,
+            "bytes_restored": 0,
+            "errors": [{"relative_path": "a.txt", "error": "HTTP 404"}],
+            "git_errors": [],
+        }
+        monkeypatch.setattr("drive_backup.config.load_config", lambda path: config)
+        monkeypatch.setattr(
+            "drive_backup.restore.restore_backup", lambda *args, **kwargs: result
+        )
+
+        with pytest.raises(SystemExit) as exit_info:
+            main(["--restore", "--output", str(tmp_path / "restored")])
+
+        assert exit_info.value.code == 2
+
     def test_verbose_prune_lists_all_would_prune_files(self) -> None:
         from rich.console import Console
 
