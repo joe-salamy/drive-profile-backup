@@ -149,6 +149,9 @@ class DriveAPI:
         self._folder_cache: dict[tuple[str, str | None], str] = {}
         self._folder_locks: dict[tuple[str, str | None], threading.Lock] = {}
         self._folder_cache_lock = threading.Lock()
+        # Folders this process created: nothing else can be inside them, so
+        # name lookups under them would always come back empty.
+        self._created_folder_ids: set[str] = set()
 
     def _build_service(self, credentials: Any) -> Any:
         """Build a Drive service for the given credentials."""
@@ -239,18 +242,20 @@ class DriveAPI:
             if cache_key in self._folder_cache:
                 return self._folder_cache[cache_key]
 
-            # Search for existing folder (escape query string values)
-            safe_name = _escape_drive_query_value(name)
-            query = f"name='{safe_name}' and mimeType='{FOLDER_MIME}' and trashed=false"
-            if parent_id:
-                query += f" and '{parent_id}' in parents"
-
-            results = self._execute_with_retry(
-                lambda: self.service.files()
-                .list(q=query, spaces="drive", fields="files(id, name)")
-                .execute()
-            )
-            files = results.get("files", [])
+            files: list[dict[str, Any]] = []
+            if parent_id not in self._created_folder_ids:
+                safe_name = _escape_drive_query_value(name)
+                query = (
+                    f"name='{safe_name}' and mimeType='{FOLDER_MIME}' and trashed=false"
+                )
+                if parent_id:
+                    query += f" and '{parent_id}' in parents"
+                results = self._execute_with_retry(
+                    lambda: self.service.files()
+                    .list(q=query, spaces="drive", fields="files(id, name)")
+                    .execute()
+                )
+                files = results.get("files", [])
 
             if files:
                 folder_id: str = files[0]["id"]
@@ -261,10 +266,15 @@ class DriveAPI:
                     metadata["parents"] = [parent_id]
                 folder = self._execute_with_retry(lambda: self._create_folder(metadata))
                 folder_id = str(folder["id"])
+                self._created_folder_ids.add(folder_id)
                 logger.debug("Created folder '%s': %s", name, folder_id)
 
             self._folder_cache[cache_key] = folder_id
             return folder_id
+
+    def created_folder(self, folder_id: str) -> bool:
+        """Return whether this process created the folder (so it holds only our uploads)."""
+        return folder_id in self._created_folder_ids
 
     def ensure_folder_path(self, path_parts: list[str], root_id: str) -> str:
         """Recursively create the folder hierarchy, returning the leaf folder ID."""

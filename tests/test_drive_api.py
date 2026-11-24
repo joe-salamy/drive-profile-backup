@@ -83,6 +83,21 @@ class TestDriveAPI:
         assert result2 == "folder_123"
         mock_service.files().list.assert_not_called()
 
+    def test_subfolder_of_created_folder_is_created_without_lookup(self) -> None:
+        api = DriveAPI(credentials_path="creds.json", token_path="token.json")
+        mock_service = MagicMock()
+        files = mock_service.files.return_value
+        files.list.return_value.execute.return_value = {"files": []}
+        files.create.return_value.execute.side_effect = [{"id": "a"}, {"id": "b"}]
+        api._service = mock_service
+
+        assert api.ensure_folder_path(["new", "child"], "root") == "b"
+
+        # Only the folder under the pre-existing root needed a lookup.
+        assert files.list.call_count == 1
+        assert api.created_folder("a") and api.created_folder("b")
+        assert not api.created_folder("root")
+
     def test_folder_lookup_retries_and_caches_success(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -660,6 +660,7 @@ class TestBackupEngineUploadErrors:
             config, dry_run=False, collect_machine_state_snapshot=False
         )
         mock_drive = MagicMock()
+        mock_drive.created_folder.return_value = False
         mock_drive.find_file_by_name_and_parent.return_value = {
             "id": "orphan_id",
             "name": "file.txt",
@@ -746,6 +747,7 @@ class TestBackupEngineUploadErrors:
             config, dry_run=False, collect_machine_state_snapshot=False
         )
         mock_drive = MagicMock()
+        mock_drive.created_folder.return_value = False
         mock_drive.find_file_by_name_and_parent.side_effect = RuntimeError(
             "lookup failed"
         )
@@ -975,6 +977,9 @@ class TestBackupEngineUploadErrors:
                 self, name: str, parent_id: str
             ) -> dict[str, str] | None:
                 return None
+
+            def created_folder(self, folder_id: str) -> bool:
+                return False
 
             def upload_file(
                 self, local_path: str, parent_id: str, resumable: bool = False
@@ -1807,6 +1812,9 @@ class _PruneExcludedDrive:
         self, name: str, parent_id: str
     ) -> dict[str, str] | None:
         return None
+
+    def created_folder(self, folder_id: str) -> bool:
+        return False
 
     def upload_file(
         self, local_path: str, parent_id: str, resumable: bool = False

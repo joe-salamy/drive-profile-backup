@@ -731,11 +731,17 @@ class BackupEngine:
                     existing_drive_file_id,
                     local_path,
                 )
-        found = self.drive.find_file_by_name_and_parent(
-            os.path.basename(local_path), parent_id
-        )
-        if found is not None:
-            return self.drive.update_file(found["id"], local_path, resumable=resumable)
+        # An interrupted run may have uploaded this file without recording it;
+        # adopt that copy instead of duplicating it. A folder created by this
+        # run cannot hold one, which spares new trees a lookup per file.
+        if not self.drive.created_folder(parent_id):
+            found = self.drive.find_file_by_name_and_parent(
+                os.path.basename(local_path), parent_id
+            )
+            if found is not None:
+                return self.drive.update_file(
+                    found["id"], local_path, resumable=resumable
+                )
         return self.drive.upload_file(local_path, parent_id, resumable=resumable)
 
     def _execute_upload(self, work: UploadWork) -> UploadResult:
