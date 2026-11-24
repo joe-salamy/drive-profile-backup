@@ -8,7 +8,7 @@ import logging
 import math
 import os
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -147,7 +147,10 @@ class Manifest:
             "updated_at": datetime.now(UTC).isoformat(),
             "file_count": len(self.entries),
             "files": {
-                rel_path: asdict(entry) for rel_path, entry in self.entries.items()
+                # vars(), not asdict(): asdict deep-copies every entry, and
+                # checkpoints serialize hundreds of thousands of them.
+                rel_path: vars(entry)
+                for rel_path, entry in self.entries.items()
             },
         }
 

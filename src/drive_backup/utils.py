@@ -24,7 +24,9 @@ def atomic_write_json(path: str | Path, data: object) -> None:
             delete=False,
         ) as temporary:
             temp_path = temporary.name
-            json.dump(data, temporary, ensure_ascii=False, separators=(",", ":"))
+            # One dumps() call runs the C encoder in one shot; dump() streams
+            # thousands of small writes.
+            temporary.write(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
             temporary.flush()
             os.fsync(temporary.fileno())
         os.replace(temp_path, destination)
