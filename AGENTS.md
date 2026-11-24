@@ -119,7 +119,14 @@ snapshots, or saves the manifest.
   after the replacement uploads.
 - **Manifest snapshot is best effort** but its failure sets
   `manifest_snapshot_error` → exit 2. Snapshot uploads are always resumable
-  (the manifest exceeds Drive's 5 MB single-request media limit).
+  (the manifest exceeds Drive's 5 MB single-request media limit) and skipped
+  when Drive's `md5Checksum` already matches the local manifest.
+- **Drive requests per file are budgeted.** A changed file updates its
+  manifest `drive_file_id` in place with no folder lookups. A new file resolves
+  its folders, then looks for an orphan from an interrupted run only if
+  `DriveAPI.created_folder` says this process did not create the folder.
+- **Restore never writes to Drive:** it uses `find_folder`, never
+  `get_or_create_folder`.
 - **Manifest mutation happens on the main thread** from worker `UploadResult`s;
   workers never touch the manifest. Keep it that way — checkpointing is not
   thread-safe.
