@@ -343,12 +343,8 @@ def _validate_config_values(data: Any) -> dict[str, Any]:
                 raise _invalid_value(field_name, "expected an integer")
             values[field_name] = value
         elif field_name in _NUMBER_FIELDS:
-            num = _finite_number(value, field_name)
-            if field_name == "writes_per_second" and num < 0:
-                raise _invalid_value(
-                    field_name, "expected a non-negative finite number"
-                )
-            values[field_name] = num
+            # Range checks live in Config.__post_init__.
+            values[field_name] = _finite_number(value, field_name)
         else:
             if not isinstance(value, dict) or not all(
                 isinstance(key, str) for key in value

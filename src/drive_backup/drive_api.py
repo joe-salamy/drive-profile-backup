@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import json
 import logging
-import math
 import os
 import random
 import ssl
@@ -34,14 +32,12 @@ def _escape_drive_query_value(value: str) -> str:
     return value.replace("\\", "\\\\").replace("'", "\\'")
 
 
-def _is_html_error_body(error: Any) -> bool:
-    """Return whether an HttpError carries an HTML error page, not JSON."""
+def _error_text(error: Any) -> str:
+    """Return an HttpError's response body as text."""
     content = getattr(error, "content", b"")
     if isinstance(content, bytes):
-        text = content.decode("utf-8", errors="ignore")
-    else:
-        text = str(content)
-    return "<html" in text.lower()
+        return content.decode("utf-8", errors="ignore")
+    return str(content)
 
 
 def _is_retryable_http_error(error: Any) -> bool:
@@ -54,31 +50,11 @@ def _is_retryable_http_error(error: Any) -> bool:
         # Google's frontend occasionally answers a valid request with an
         # HTML "Error 400" page (observed on files.list folder lookups);
         # that is transient, so retry it.
-        return _is_html_error_body(error)
+        return "<html" in _error_text(error).lower()
     if status == 403:
-        try:
-            content = getattr(error, "content", b"")
-            if isinstance(content, bytes):
-                content = content.decode("utf-8", errors="ignore")
-            if not content:
-                return False
-            data = json.loads(content)
-            # Google error format: {"error": {"errors": [{"reason": "..."}]}}
-            error_obj = data.get("error", {}) if isinstance(data, dict) else {}
-            errors = error_obj.get("errors", []) if isinstance(error_obj, dict) else []
-            if isinstance(errors, list):
-                for entry in errors:
-                    if isinstance(entry, dict):
-                        reason = entry.get("reason", "")
-                        if reason in ("rateLimitExceeded", "userRateLimitExceeded"):
-                            return True
-            # Some responses put reason directly in error object
-            reason = error_obj.get("reason", "") if isinstance(error_obj, dict) else ""
-            return reason in ("rateLimitExceeded", "userRateLimitExceeded")
-        except (TypeError, ValueError):
-            # Fallback: check raw content for known rate-limit tokens if JSON parse fails
-            text = content if isinstance(content, str) else str(content)
-            return "rateLimitExceeded" in text or "userRateLimitExceeded" in text
+        # Only rate limiting is transient; permission 403s fail fast.
+        text = _error_text(error)
+        return "rateLimitExceeded" in text or "userRateLimitExceeded" in text
     return False
 
 
@@ -102,17 +78,8 @@ class RateLimiter:
     """Simple rate limiter to stay under Drive's write limit."""
 
     def __init__(self, writes_per_second: float) -> None:
-        if isinstance(writes_per_second, bool) or not isinstance(
-            writes_per_second, (int, float)
-        ):
-            raise ValueError("writes_per_second must be a number")
-        if not math.isfinite(float(writes_per_second)):
-            raise ValueError("writes_per_second must be a finite number")
-        if writes_per_second < 0:
-            raise ValueError("writes_per_second must be non-negative")
-        self._interval = (
-            0.0 if writes_per_second == 0 else 1.0 / float(writes_per_second)
-        )
+        # Config validation guarantees a finite, non-negative number.
+        self._interval = 1.0 / writes_per_second if writes_per_second > 0 else 0.0
         self._last_write = 0.0
         self._lock = threading.Lock()
 
@@ -144,7 +111,6 @@ class DriveAPI:
         self._service: Any = None
         self._credentials: Any = None
         self._local = threading.local()
-        self._main_thread_ident: int | None = None
         # Cache: (folder_name, parent_id) -> folder_id
         self._folder_cache: dict[tuple[str, str | None], str] = {}
         self._folder_locks: dict[tuple[str, str | None], threading.Lock] = {}
@@ -193,36 +159,22 @@ class DriveAPI:
                 f.write(creds.to_json())
 
         self._credentials = creds
-        service = self._build_service(creds)
-        self._service = service
-        self._local.service = service
-        self._main_thread_ident = threading.get_ident()
+        self._local.service = self._build_service(creds)
         logger.info("Authenticated to Google Drive")
 
     @property
     def service(self) -> Any:
-        # Thread-local service reuse
-        local_service = getattr(self._local, "service", None)
-        if local_service is not None:
-            return local_service
-        # Fallback for tests that directly set _service without authenticate
-        if self._credentials is None:
-            if self._service is not None:
-                self._local.service = self._service
-                return self._service
-            raise RuntimeError("Call authenticate() first")
-        # After authenticate, main thread returns its service
-        if (
-            self._main_thread_ident is not None
-            and threading.get_ident() == self._main_thread_ident
-            and self._service is not None
-        ):
-            self._local.service = self._service
-            return self._service
-        # Worker thread: lazily build a new service
-        svc = self._build_service(self._credentials)
-        self._local.service = svc
-        return svc
+        """This thread's Drive service: httplib2 connections are not thread-safe."""
+        service = getattr(self._local, "service", None)
+        if service is None:
+            if self._credentials is not None:
+                service = self._build_service(self._credentials)
+            elif self._service is not None:  # injected without authenticate()
+                service = self._service
+            else:
+                raise RuntimeError("Call authenticate() first")
+            self._local.service = service
+        return service
 
     def get_or_create_folder(self, name: str, parent_id: str | None = None) -> str:
         """Find an existing folder by name+parent, or create it. Returns folder ID."""
@@ -444,30 +396,22 @@ class DriveAPI:
         for attempt in range(self._max_retries):
             try:
                 return fn()
-            except HttpError as e:
-                if _is_retryable_http_error(e) and attempt < self._max_retries - 1:
-                    wait = (2**attempt) + random.random()  # backoff + jitter
-                    logger.warning(
-                        "Retryable error %d, waiting %.1fs (attempt %d/%d)",
-                        e.resp.status,
-                        wait,
-                        attempt + 1,
-                        self._max_retries,
-                    )
-                    time.sleep(wait)
+            except (HttpError, *_TRANSIENT_ERRORS) as e:
+                if isinstance(e, HttpError):
+                    retryable = _is_retryable_http_error(e)
+                    label = f"HTTP {e.resp.status}"
                 else:
+                    retryable = _is_retryable_transient_error(e)
+                    label = type(e).__name__
+                if not retryable or attempt == self._max_retries - 1:
                     raise
-            except _TRANSIENT_ERRORS as e:
-                if _is_retryable_transient_error(e) and attempt < self._max_retries - 1:
-                    wait = (2**attempt) + random.random()  # backoff + jitter
-                    logger.warning(
-                        "Transient %s, waiting %.1fs (attempt %d/%d)",
-                        type(e).__name__,
-                        wait,
-                        attempt + 1,
-                        self._max_retries,
-                    )
-                    time.sleep(wait)
-                else:
-                    raise
+                wait = (2**attempt) + random.random()  # backoff + jitter
+                logger.warning(
+                    "Retrying after %s, waiting %.1fs (attempt %d/%d)",
+                    label,
+                    wait,
+                    attempt + 1,
+                    self._max_retries,
+                )
+                time.sleep(wait)
         raise RuntimeError("Unreachable")

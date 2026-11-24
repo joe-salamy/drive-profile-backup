@@ -47,14 +47,12 @@ class TestRateLimiter:
         # Should wait ~0.01s (1/100)
         assert elapsed >= 0.005
 
-    def test_rejects_invalid_rate(self) -> None:
-        with pytest.raises(ValueError, match="writes_per_second"):
-            RateLimiter(writes_per_second=-1)
-        with pytest.raises(ValueError, match="writes_per_second"):
-            RateLimiter(writes_per_second=float("inf"))
-        # 0 is valid (unlimited)
+    def test_zero_rate_never_waits(self) -> None:
         limiter = RateLimiter(writes_per_second=0)
-        assert limiter._interval == 0
+        start = time.monotonic()
+        for _ in range(100):
+            limiter.wait()
+        assert time.monotonic() - start < 0.1
 
 
 class TestDriveAPI:
