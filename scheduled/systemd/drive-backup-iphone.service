@@ -1,0 +1,14 @@
+[Unit]
+Description=iPhone backup over Wi-Fi (OMEN): idevicebackup2, then Google Drive upload
+Documentation=file://%h/Code/drive-profile-backup/scheduled/README.md
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Code/drive-profile-backup
+# Exit 1 = phone not reachable or already backed up today: skipped, not failed.
+ExecCondition=%h/Code/drive-profile-backup/scheduled/iphone-gate.sh
+ExecStart=%h/Code/drive-profile-backup/scheduled/iphone-backup.sh
+Nice=10
+IOSchedulingClass=idle
+# SIGTERM makes drive-backup checkpoint; in-flight uploads get this long.
+TimeoutStopSec=45

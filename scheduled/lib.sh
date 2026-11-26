@@ -4,7 +4,11 @@
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/drive-backup-scheduled"
+# Callers may set before sourcing: JOB (own state subdirectory, e.g. "iphone")
+# and BACKUP_NAME (used in inbox titles; default "Backup").
+STATE_ROOT="${XDG_STATE_HOME:-$HOME/.local/state}/drive-backup-scheduled"
+STATE_DIR="$STATE_ROOT${JOB:+/$JOB}"
+BACKUP_NAME="${BACKUP_NAME:-Backup}"
 HOST="$(hostname)"
 INBOX_HOST="omen" # the one inbox; other hosts deliver over ssh
 JOE_INBOX="go/bin/joe-inbox" # relative to $HOME, locally and over ssh
@@ -52,9 +56,9 @@ stale_check() {
   last_success=$(cat "$STATE_DIR/last-success" 2>/dev/null || cat "$STATE_DIR/installed" 2>/dev/null || echo "$now")
   if ((now - last_success > STALE_AFTER)) && [[ $(cat "$STATE_DIR/stale-nag" 2>/dev/null) != "$today" ]]; then
     echo "$today" >"$STATE_DIR/stale-nag"
-    printf '# No backup from %s in %s days\n\n%s\n\nLast success: %s.\n' \
-      "$HOST" "$(((now - last_success) / 86400))" "$how_to_run" "$(date -d "@$last_success" '+%F %R')" |
-      notify "drive-backup" "No backup from $HOST in 3+ days"
+    printf '# No %s from %s in %s days\n\n%s\n\nLast success: %s.\n' \
+      "${BACKUP_NAME,}" "$HOST" "$(((now - last_success) / 86400))" "$how_to_run" "$(date -d "@$last_success" '+%F %R')" |
+      notify "drive-backup" "No ${BACKUP_NAME,} from $HOST in 3+ days"
   fi
 }
 
@@ -103,14 +107,18 @@ repo_check() {
   } | notify "repo-check" "Unpushed work on $HOST"
 }
 
-# run_backup CONFIG UNIT — run drive-backup, record success, report failures.
+# run_backup CONFIG UNIT [DRIVE_BACKUP_ARGS...] — run drive-backup, record
+# success, report failures. Runs hold a host-wide lock so two jobs never
+# upload at once (they share token.json and the uplink).
 # Output goes to a file, not a pipe: on shutdown SIGTERM hits every process in
 # the unit, and a dead pipe reader would kill drive-backup mid-checkpoint.
 run_backup() {
   local config=$1 unit=$2 out="$STATE_DIR/last-run.log" status=0
+  shift 2
   trap 'log "SIGTERM received; waiting for drive-backup to checkpoint"' TERM
-  log "running drive-backup --config $config (live output: $out)"
-  COLUMNS=120 "$REPO/.venv/bin/drive-backup" --config "$config" >"$out" 2>&1 || status=$?
+  log "running drive-backup --config $config $* (live output: $out)"
+  COLUMNS=120 flock "$STATE_ROOT/drive-backup.lock" \
+    "$REPO/.venv/bin/drive-backup" --config "$config" "$@" >"$out" 2>&1 || status=$?
   trap - TERM
   cat "$out"
   case $status in
@@ -123,8 +131,8 @@ run_backup() {
       return 0
       ;;
     *)
-      local title="Backup failed on $HOST"
-      ((status == 2)) && title="Backup finished with errors on $HOST"
+      local title="$BACKUP_NAME failed on $HOST"
+      ((status == 2)) && title="$BACKUP_NAME finished with errors on $HOST"
       {
         printf '# %s\n\n' "$title"
         printf 'drive-backup exited %s at %s.\n\n' "$status" "$(date '+%F %R')"

@@ -1,0 +1,47 @@
+# iPhone backup (OMEN) — select with:
+#   drive-backup --config config.iphone.yaml
+# Run daily by scheduled/iphone-backup.sh (systemd user timer, see
+# scheduled/README.md), which first runs `idevicebackup2 -n backup` into
+# backup_root and uploads only after that succeeds.
+#
+# Profile "iphone" mirrors the libimobiledevice backup folder (the same format
+# as a Finder/iTunes backup) to Drive folder "Computer Backups/iphone".
+# The backup is one unit: Manifest.db lists every hashed, extensionless file,
+# so skipping any of them makes the Drive copy unrestorable. Hence no
+# exclusions and no size limit. To shrink the backup, delete things on the
+# phone; each run's "Top 10 biggest files" list shows what grew.
+#
+# The phone encrypts the backup itself (`idevicebackup2 -i encryption on`);
+# iphone-backup.sh refuses to upload an unencrypted one. encrypt_secrets
+# matches nothing here.
+#
+# Restore: drive-backup --config config.iphone.yaml --restore --output ~/Backups/iphone-restore
+# then: idevicebackup2 -i restore --system --settings ~/Backups/iphone-restore
+
+backup_root: "~/Backups/iphone" # keep in sync with PHONE_DIR in scheduled/iphone-backup.sh
+
+exclude_dirs: []
+exclude_files: []
+exclude_path_patterns: []
+include_path_patterns: []
+exclude_specific_files: []
+exclude_symlinks: true # idevicebackup2 writes none; keeps loops out if one appears
+
+max_file_size_mb: null # unlimited
+size_limits_by_type: {}
+no_size_limit: []
+
+# Not a machine: no _machine_state/ inside the phone backup folder.
+machine_state_collectors: []
+
+profile_name: "iphone"
+drive_parent_folder_name: "Computer Backups"
+
+# manifest_path auto-derives to ~/.drive-backup/profiles/iphone/manifest.json.
+credentials_path: "credentials.json"
+token_path: "~/.drive-backup/token.json"
+
+resumable_threshold_mb: 5
+upload_workers: 8
+max_retries: 8
+writes_per_second: 0

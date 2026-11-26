@@ -324,6 +324,27 @@ class TestScanner:
         assert len(entries) == 1
         assert not entries[0].is_skipped
 
+    def test_unlimited_size_keeps_large_extensionless_files(
+        self, tmp_path: Path
+    ) -> None:
+        # iPhone backups store every file under an extensionless hash name;
+        # skipping any of them makes the backup unrestorable.
+        write_tree(tmp_path, {"ab/ab12cd34": "x" * 5000})
+        config = Config(
+            profile_name="iphone",
+            backup_root=str(tmp_path),
+            exclude_dirs=[],
+            exclude_files=[],
+            max_file_size_mb=None,
+            no_size_limit=[],
+        )
+
+        entries = list(scan(config))
+
+        assert [(e.relative_path, e.is_skipped) for e in entries] == [
+            ("ab/ab12cd34", False)
+        ]
+
     def test_skipped_files_have_metadata(self, tmp_path: Path) -> None:
         tmp = str(tmp_path)
         write_tree(tmp_path, {"Thumbs.db": "data"})

@@ -132,6 +132,7 @@ exclude_path_patterns:
   - ".comfy-vault/*" # ComfyUI gocryptfs vault ciphertext: private, never uploaded
   - ".omp-private/*" # omp-private gocryptfs vault, unlocked view (priv-on): throwaway scratch, never uploaded
   - ".omp-vault/*" # omp-private gocryptfs vault ciphertext: private, never uploaded
+  - "Backups/iphone*" # iPhone backup and its restores: own profile (config.iphone.yaml), never uploaded twice
   - "ComfyUI/*" # Upstream ComfyUI clone; only output/input/user/custom_nodes are re-included below
   - ".local/lib/**" # pip user site-packages — re-downloadable
   - ".local/share/**" # app data (flatpak, Steam, Trash, caches) — exceptions re-included below

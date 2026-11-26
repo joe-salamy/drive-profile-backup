@@ -132,7 +132,8 @@ class Config:
     exclude_specific_files: list[str] = field(default_factory=list)
     prune_protected_paths: list[str] = field(default_factory=list)
     exclude_symlinks: bool = True
-    max_file_size_mb: float = 500
+    # None means no default size limit (per-type limits still apply).
+    max_file_size_mb: float | None = 500
     size_limits_by_type: dict[str, float] = field(
         default_factory=lambda: {
             ".iso": 0,
@@ -187,7 +188,7 @@ class Config:
                 f"~/.drive-backup/profiles/{self.profile_name}/manifest.json"
             )
 
-        if self.max_file_size_mb < 0:
+        if self.max_file_size_mb is not None and self.max_file_size_mb < 0:
             raise ValueError("max_file_size_mb must be non-negative")
         if self.resumable_threshold_mb < 0:
             raise ValueError("resumable_threshold_mb must be non-negative")
@@ -230,7 +231,9 @@ class Config:
         }
 
     @property
-    def max_file_size_bytes(self) -> int:
+    def max_file_size_bytes(self) -> int | None:
+        if self.max_file_size_mb is None:
+            return None
         return int(self.max_file_size_mb * 1024 * 1024)
 
     @property
@@ -240,7 +243,8 @@ class Config:
     def get_size_limit_bytes(self, extension: str) -> int | None:
         """Return the size limit in bytes for a given file extension.
 
-        Returns None if the file type has no size limit (media files).
+        Returns None if the file type has no size limit (media files, or any
+        type when max_file_size_mb is None).
         Returns 0 if the file type should always be skipped.
         """
         ext = extension.lower()
@@ -284,10 +288,10 @@ _STRING_LIST_FIELDS = {
     "machine_state_collectors",
 }
 _NUMBER_FIELDS = {
-    "max_file_size_mb",
     "resumable_threshold_mb",
     "writes_per_second",
 }
+_OPTIONAL_NUMBER_FIELDS = {"max_file_size_mb"}  # null means unlimited
 _INTEGER_FIELDS = {
     "upload_workers",
     "max_retries",
@@ -296,6 +300,7 @@ _CONFIG_FIELDS = (
     _STRING_FIELDS
     | _STRING_LIST_FIELDS
     | _NUMBER_FIELDS
+    | _OPTIONAL_NUMBER_FIELDS
     | _INTEGER_FIELDS
     | {"exclude_symlinks", "encrypt_secrets", "size_limits_by_type"}
 )
@@ -345,6 +350,10 @@ def _validate_config_values(data: Any) -> dict[str, Any]:
         elif field_name in _NUMBER_FIELDS:
             # Range checks live in Config.__post_init__.
             values[field_name] = _finite_number(value, field_name)
+        elif field_name in _OPTIONAL_NUMBER_FIELDS:
+            values[field_name] = (
+                None if value is None else _finite_number(value, field_name)
+            )
         else:
             if not isinstance(value, dict) or not all(
                 isinstance(key, str) for key in value

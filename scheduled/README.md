@@ -6,10 +6,14 @@ checks every repo in `~/Code` for uncommitted or untracked files, commits on
 no remote, and stashes, and sends one "Unpushed work" message if it finds
 any. Messages are sent only when there is something to act on.
 
-| Host          | Unit                   | When                                                  | Config              |
-|---------------|------------------------|-------------------------------------------------------|---------------------|
-| omen          | `drive-backup-nightly` | 03:00 Pacific (±10 min), catches up after downtime    | `config.omen.yaml`  |
-| inspiron-3535 | `drive-backup-evening` | after 18:00, once on AC for 30+ min (see below)       | `config.linux.yaml` |
+| Host          | Unit                   | When                                                  | Config               |
+|---------------|------------------------|-------------------------------------------------------|----------------------|
+| omen          | `drive-backup-nightly` | 03:00 Pacific (±10 min), catches up after downtime    | `config.omen.yaml`   |
+| omen          | `drive-backup-iphone`  | hourly check; once a day, when the phone is on Wi-Fi  | `config.iphone.yaml` |
+| inspiron-3535 | `drive-backup-evening` | after 18:00, once on AC for 30+ min (see below)       | `config.linux.yaml`  |
+
+Uploads hold a host-wide lock (`drive-backup.lock`), so OMEN's two jobs never
+upload at the same time; the later one waits.
 
 ## Install
 
@@ -60,8 +64,13 @@ What gets sent:
   prunes, or the manifest snapshot failed). The message includes the last 60
   lines of output.
 - **Backup failed on HOST**: any other non-zero exit.
+- **iPhone backup finished with errors / failed on omen**: the same, for the
+  phone's Drive upload. A failed `idevicebackup2` run is only logged (the phone
+  leaving the Wi-Fi mid-backup is normal); the next hourly check retries.
+- **iPhone backup encryption is off**: the job refuses to back up until it is
+  on, once a day.
 - **localfin snapshot failed on omen** / **autotrader snapshot failed on omen**.
-- **No backup from HOST in 3+ days**: each host watches its own last success, one reminder a day until a backup succeeds.
+- **No backup from HOST in 3+ days** / **No iPhone backup from omen in 3+ days**: each job watches its own last success, one reminder a day until a backup succeeds.
 
 ## OMEN specifics
 
@@ -73,15 +82,64 @@ snapshot is usually empty; the live budget.db is on the 3535 and is backed up
 there directly. `Documents/` and `Downloads/` are excluded because they mirror
 the 3535's copies, and `models/` because model weights can be downloaded again.
 
+## iPhone backup (OMEN)
+
+A full device backup (messages, app data, Health, settings, keychain), not
+just photos: `idevicebackup2` from
+[libimobiledevice](https://libimobiledevice.org) writes the same format
+Finder/iTunes do into `~/Backups/iphone`, and `config.iphone.yaml` uploads that
+folder to `Computer Backups/iphone` with no exclusions and no size limit.
+Skipping any file would make the copy unrestorable, so to shrink it, delete
+things on the phone; each run's "Top 10 biggest files" in `last-run.log` shows
+what grew. `config.omen.yaml` excludes `Backups/iphone*` (the backup and its
+restores) so nothing is uploaded twice.
+
+The timer fires hourly. `iphone-gate.sh` lets a run start when no iPhone backup
+has succeeded today, fewer than 3 uploads were tried today, `idevice_id -n`
+sees the phone, and DNS works. `iphone-backup.sh` then:
+
+1. checks that backup encryption is on (`WillEncrypt`), else stops;
+2. runs `idevicebackup2 -n backup ~/Backups/iphone` (incremental after the first run);
+3. only if that succeeded, runs `drive-backup --config config.iphone.yaml --prune`.
+   `--prune` marks files the phone dropped as pruned and keeps their Drive
+   copies; trash them by hand with `--prune-trash` when you want the space.
+
+An interrupted upload leaves Drive holding a mix of two backups until the next
+successful run finishes; restore from a run that ended with exit 0.
+
+One-time setup on OMEN, with the phone plugged in:
+
+```sh
+sudo apt install libimobiledevice-utils usbmuxd   # usbmuxd needs network (Wi-Fi) support
+idevicepair pair                                 # tap "Trust" on the phone
+idevicebackup2 -i encryption on                  # save this password: restore needs it
+idevicebackup2 backup ~/Backups/iphone           # first full backup over USB (optional, faster)
+```
+
+Then enable Wi-Fi sync for the phone, unplug, and check that
+`idevice_id -n` lists it. With more than one paired device, set its UDID:
+`systemctl --user edit drive-backup-iphone.service` and add
+`[Service]` / `Environment=IPHONE_UDID=<udid>`.
+
+Restore (new or wiped phone, plugged in):
+
+```sh
+drive-backup --config config.iphone.yaml --restore --output ~/Backups/iphone-restore
+idevicebackup2 -i restore --system --settings ~/Backups/iphone-restore   # add -s OLD_UDID for a different phone
+```
+
 ## Operating
 
 ```sh
 systemctl --user list-timers 'drive-backup-*'
 systemctl --user start drive-backup-nightly.service   # OMEN: run now
+scheduled/iphone-backup.sh                            # OMEN: back up the phone now, skipping the gate
 scheduled/laptop-evening.sh                           # 3535: run now, skipping the gate
 journalctl --user -u drive-backup-evening -n 50        # gate decisions and run output
 tail -f ~/.local/state/drive-backup-scheduled/last-run.log
 ```
 
 State lives in `~/.local/state/drive-backup-scheduled/`: `last-success`,
-`attempts`, `ac-streak`, `stale-nag`, `installed`, and `last-run.log`.
+`attempts`, `ac-streak`, `stale-nag`, `installed`, and `last-run.log`. The
+iPhone job keeps its own in `iphone/`: `last-success`, `uploads`, `stale-nag`,
+`encryption-nag`, `installed`, `idevicebackup2.log`, and `last-run.log`.

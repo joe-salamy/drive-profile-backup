@@ -209,7 +209,9 @@ class BackupEngine:
                 "Loaded manifest: %d existing entries", len(self.manifest.entries)
             )
 
-        if self.collect_machine_state_snapshot:
+        # An empty collector list means this root holds no machine state
+        # (the iPhone profile): don't create _machine_state/ inside it.
+        if self.collect_machine_state_snapshot and self.config.machine_state_collectors:
             self._refresh_machine_state(backup_root_available)
 
         if not self.dry_run:

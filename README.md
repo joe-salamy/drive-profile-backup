@@ -32,6 +32,8 @@ Drive folder holding the 3535's Windows-only files
 old `~/restore` tree (the 2026-09-01 restores of its Windows profile and WSL home),
 uploaded once on 2026-11-24 and then deleted locally. Never run a backup or prune
 with it; restore with `--config config.3535-restore-archive.yaml --restore --output PATH`.
+`config.iphone.yaml` uploads OMEN's Wi-Fi iPhone backup (libimobiledevice
+`idevicebackup2`) as its own profile; see `scheduled/README.md`.
 
 Edit `config.yaml` before running a backup:
 
@@ -41,7 +43,8 @@ Edit `config.yaml` before running a backup:
 - `credentials_path`: local OAuth client JSON path; default is `credentials.json`.
 - `token_path`: local OAuth token path; default is `~/.drive-backup/token.json`.
 - `secrets_key_path`: path to AES-256-GCM key for encrypted secrets; default is `~/.drive-backup/secrets.key` (never uploaded, see `drive-backup --generate-secrets-key`). `encrypt_secrets: true` (default) encrypts `.env`/`*.env`, `secrets.toml`, `credentials.json`, `token.json`, `id_rsa*`, `*.pem`, `.boto`, `.claude.json*` and files under `.ssh`/`.azure`/`.gemini`/`.android`/`.aitk`/`.cisco` as `*.enc` on Drive. When a file switches between plaintext and encrypted, the old Drive copy is trashed after the new one uploads.
-- `machine_state_collectors`: ordered list of generated Windows/WSL inventories to refresh; the example lists every supported collector.
+- `machine_state_collectors`: ordered list of generated Windows/WSL inventories to refresh; the example lists every supported collector. An empty list skips the refresh and writes no `_machine_state/`.
+- `max_file_size_mb`: default size cap for types not in `size_limits_by_type`/`no_size_limit`; `null` means no cap.
 - `upload_workers`: parallel Drive upload workers; defaults to 8 (`config.example.yaml`) and 16 in the workstation `config.yaml`.
 - `max_retries`: retry budget for rate-limited or transient Drive errors (`429`/`500`/`503` and rate-limit `403`); defaults to 8.
 - `writes_per_second`: client write throttle; `0` disables client throttling (unlimited) and relies on server-directed retries, while a positive value imposes a process-wide writes/second ceiling shared by all upload workers.

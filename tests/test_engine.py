@@ -79,6 +79,23 @@ class TestBackupEngineDryRun:
         assert report["files_uploaded"] >= 2
         assert not manifest_path.exists()
 
+    def test_empty_collector_list_writes_no_machine_state(self, tmp_path: Path) -> None:
+        root = tmp_path / "root"
+        write_tree(root, {"file.txt": "data"})
+        config = Config(
+            profile_name="iphone",
+            backup_root=str(root),
+            exclude_dirs=[],
+            exclude_files=[],
+            manifest_path=str(tmp_path / "manifest.json"),
+            machine_state_collectors=[],
+        )
+
+        report = BackupEngine(config, dry_run=True).run()
+
+        assert not (root / "_machine_state").exists()
+        assert report["files_scanned"] == 1
+
     def test_dry_run_calls_progress_callback(self, tmp_path: Path) -> None:
         write_tree(tmp_path, {"file.txt": "data"})
         config = Config(
@@ -276,7 +293,7 @@ class TestBackupEngineMachineState:
             exclude_dirs=[],
             exclude_files=[],
             manifest_path=str(tmp_path / "state" / "manifest.json"),
-            machine_state_collectors=[],
+            machine_state_collectors=["system"],
         )
         real_load = Manifest.load
 

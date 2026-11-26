@@ -138,6 +138,18 @@ class TestLoadConfig:
         assert config.max_file_size_mb == 200.0
         assert "AppData" in config.exclude_dirs  # Default preserved
 
+    def test_null_max_file_size_means_unlimited(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text(
+            "profile_name: iphone\nmax_file_size_mb: null\n", encoding="utf-8"
+        )
+
+        config = load_config(path)
+
+        assert config.max_file_size_mb is None
+        assert config.get_size_limit_bytes("") is None
+        assert config.get_size_limit_bytes(".exe") == 0  # type limits still apply
+
     @pytest.mark.parametrize("collectors", [["wsl", "system"], []])
     def test_machine_state_collector_subset_preserves_order(
         self, tmp_path: Path, collectors: list[str]

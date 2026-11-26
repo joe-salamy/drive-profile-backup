@@ -161,6 +161,11 @@ snapshots, or saves the manifest.
 - `config.3535-windows-archive.yaml` is restore-only: `backup_root` points at a
   nonexistent path by design so a mistaken backup run uploads and prunes
   nothing. Never point it at a real tree.
+- `config.iphone.yaml` mirrors an `idevicebackup2` backup folder (OMEN,
+  `scheduled/iphone-backup.sh`). It must keep no exclusions and
+  `max_file_size_mb: null`: one skipped hashed file makes the whole iPhone
+  backup unrestorable. Its empty `machine_state_collectors` keeps
+  `_machine_state/` out of the backup folder.
 - `docs/` is local-only (not tracked) and was purged from git history; the
   remote still holds old history, so any push after a history rewrite needs
   `--force-with-lease` and explicit user approval. Never force-push or run

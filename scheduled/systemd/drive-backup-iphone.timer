@@ -1,0 +1,12 @@
+[Unit]
+Description=Hourly check whether OMEN can back up the iPhone today
+
+[Timer]
+# Hourly, so the first time each day the phone is on the Wi-Fi it gets
+# backed up; iphone-gate.sh skips once a backup succeeded today.
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
