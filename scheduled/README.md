@@ -97,9 +97,15 @@ restores) so nothing is uploaded twice.
 
 The timer fires hourly. `iphone-gate.sh` lets a run start when no iPhone backup
 has succeeded today, fewer than 3 uploads were tried today, the phone is
-reachable, and DNS works. Reachable means `idevice_id -n` lists it (Wi-Fi),
-or else `idevice_id -l` does (USB); Wi-Fi wins when both do. So plugging the
-phone into OMEN gets it backed up within the hour even without Wi-Fi sync.
+reachable, and DNS works. Reachable means netmuxd lists it (Wi-Fi), or else
+`idevice_id -l` does (USB); Wi-Fi wins when both do. So plugging the phone
+into OMEN gets it backed up within the hour even without Wi-Fi.
+
+Ubuntu's `usbmuxd` 1.1.1 cannot find phones on the network, so Wi-Fi goes
+through [netmuxd](https://github.com/jkcoxson/netmuxd), run as the user
+service `netmuxd.service` on `$XDG_RUNTIME_DIR/netmuxd.sock`; USB stays with
+the system `usbmuxd`. A long-running netmuxd can miss a phone that comes back
+under the same mDNS name, so the gate restarts it before looking.
 `iphone-backup.sh` then:
 
 1. checks that backup encryption is on (`WillEncrypt`), else stops;
@@ -115,21 +121,37 @@ successful run finishes; restore from a run that ended with exit 0.
 One-time setup on OMEN, with the phone plugged in:
 
 ```sh
-sudo apt install libimobiledevice-utils usbmuxd   # Wi-Fi needs a usbmuxd with network support (below)
+sudo apt install libimobiledevice-utils usbmuxd
 idevicepair pair                                 # tap "Trust" on the phone
 idevicebackup2 -i encryption on                  # save this password: restore needs it
 idevicebackup2 backup ~/Backups/iphone           # first full backup over USB (optional, faster)
 ```
 
-For Wi-Fi, enable Wi-Fi sync for the phone, unplug, and check that
-`idevice_id -n` lists it. Ubuntu's `usbmuxd` 1.1.1 has no network support,
-so `idevice_id -n` stays empty until a newer usbmuxd (built from source) or
-`netmuxd` replaces it; until then the job runs over USB only. With more
-than one paired device, set its UDID:
+For Wi-Fi, install netmuxd (pinned to a tested commit; `--locked` matters,
+the build fails without it), turn on Wi-Fi connections on the phone while it
+is still plugged in, then re-run `scheduled/install.sh`, which enables
+`netmuxd.service`:
+
+```sh
+cargo install --locked --git https://github.com/jkcoxson/netmuxd --rev a59ccad790af0af3354ccf264aa96378f8395de8 netmuxd
+uvx --from pymobiledevice3 pymobiledevice3 lockdown wifi-connections on
+scheduled/install.sh
+USBMUXD_SOCKET_ADDRESS=UNIX:$XDG_RUNTIME_DIR/netmuxd.sock idevice_id -n   # unplugged, on the home Wi-Fi: lists the phone
+```
+
+With more than one paired device, set its UDID:
 `systemctl --user edit drive-backup-iphone.service` and add
 `[Service]` / `Environment=IPHONE_UDID=<udid>`.
 
-Restore (new or wiped phone, plugged in):
+A backup may wait for the phone's passcode ("Waiting for passcode to be
+entered on the device" in `idevicebackup2.log`); Wi-Fi runs then finish only
+once the phone is unlocked and the passcode entered.
+
+Restore (new or wiped phone, plugged in, during or after setup). The Drive copy
+is a standard encrypted Finder/iTunes backup, so a Mac or Windows PC can also
+restore it: copy the restored `<UDID>` folder into Finder's/Apple Devices'
+`MobileSync/Backup` folder. Either way restore needs the backup password and a
+phone on the same or a newer iOS.
 
 ```sh
 drive-backup --config config.iphone.yaml --restore --output ~/Backups/iphone-restore

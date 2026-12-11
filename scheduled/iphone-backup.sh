@@ -15,13 +15,13 @@ source "$(dirname "$0")/lib.sh"
 
 PHONE_DIR="$HOME/Backups/iphone" # backup_root in config.iphone.yaml
 PHONE_LOG="$STATE_DIR/idevicebackup2.log"
-if ! find_iphone; then
+if ! find_iphone && ! { restart_netmuxd && find_iphone; }; then
   log "no iPhone on Wi-Fi or USB; nothing backed up or uploaded"
   exit 1
 fi
 
 today=$(date +%F)
-if ! encrypted=$(ideviceinfo "${IPHONE_ARGS[@]}" -q com.apple.mobile.backup -k WillEncrypt 2>&1); then
+if ! encrypted=$(env "${IPHONE_ENV[@]}" ideviceinfo "${IPHONE_ARGS[@]}" -q com.apple.mobile.backup -k WillEncrypt 2>&1); then
   log "could not reach the iPhone over $IPHONE_VIA: $encrypted"
   exit 1
 fi
@@ -38,7 +38,7 @@ fi
 mkdir -p "$PHONE_DIR"
 log "backing up the iPhone over $IPHONE_VIA into $PHONE_DIR (live output: $PHONE_LOG)"
 status=0
-idevicebackup2 "${IPHONE_ARGS[@]}" backup "$PHONE_DIR" >"$PHONE_LOG" 2>&1 || status=$?
+env "${IPHONE_ENV[@]}" idevicebackup2 "${IPHONE_ARGS[@]}" backup "$PHONE_DIR" >"$PHONE_LOG" 2>&1 || status=$?
 if ((status)); then
   tail -n 20 "$PHONE_LOG"
   log "idevicebackup2 failed (exit $status); nothing uploaded, the next hourly check retries"

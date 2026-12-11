@@ -31,6 +31,6 @@ read -r upload_day uploads 2>/dev/null <"$STATE_DIR/uploads" || true
 if [[ ${upload_day:-} == "$today" ]] && ((uploads >= MAX_UPLOADS)); then
   skip "already tried uploading $uploads times today"
 fi
-find_iphone || skip "no iPhone${IPHONE_UDID:+ $IPHONE_UDID} on Wi-Fi or USB"
+find_iphone || { restart_netmuxd && find_iphone; } || skip "no iPhone${IPHONE_UDID:+ $IPHONE_UDID} on Wi-Fi or USB"
 getent hosts www.googleapis.com >/dev/null || skip "no network"
 log "conditions met: iPhone reachable over $IPHONE_VIA"

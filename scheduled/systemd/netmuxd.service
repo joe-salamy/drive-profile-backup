@@ -1,0 +1,14 @@
+[Unit]
+Description=netmuxd: finds the iPhone on the network for drive-backup-iphone (OMEN)
+Documentation=file://%h/Code/drive-profile-backup/scheduled/README.md
+
+[Service]
+# Network only, on its own socket: Ubuntu's usbmuxd keeps USB. Pair records
+# are the ones idevicepair wrote for usbmuxd.
+ExecStart=%h/.cargo/bin/netmuxd --disable-usb --socket-path %t/netmuxd.sock --plist-storage /var/lib/lockdown
+Restart=on-failure
+RestartSec=30
+Nice=10
+
+[Install]
+WantedBy=default.target

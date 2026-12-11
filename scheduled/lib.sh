@@ -62,14 +62,33 @@ stale_check() {
   fi
 }
 
-# find_iphone — pick the iPhone to back up, Wi-Fi first, then USB. Sets
-# IPHONE_ARGS (idevice* flags naming that device and transport) and
-# IPHONE_VIA ("Wi-Fi" or "USB"); returns 1 when it is reachable neither way.
-# IPHONE_UDID picks the device when several are paired; otherwise the first
-# one listed, pinned by UDID so every later idevice* call hits the same one.
+# Ubuntu's usbmuxd 1.1.1 cannot see phones on the network, so Wi-Fi goes
+# through netmuxd (netmuxd.service) on its own socket; USB stays on usbmuxd.
+NETMUXD_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/netmuxd.sock"
+
+# restart_netmuxd — make netmuxd browse mDNS afresh (a long-running one can
+# miss a phone that comes back under the same service name), then give it up
+# to 10 s to see a device. Does nothing when netmuxd.service is not running.
+restart_netmuxd() {
+  systemctl --user try-restart netmuxd.service 2>/dev/null || return 0
+  local i
+  for i in {1..10}; do
+    sleep 1
+    [[ -S $NETMUXD_SOCKET ]] && [[ -n $(USBMUXD_SOCKET_ADDRESS="UNIX:$NETMUXD_SOCKET" idevice_id -n 2>/dev/null) ]] && return 0
+  done
+  return 0
+}
+
+# find_iphone — pick the iPhone to back up, Wi-Fi (netmuxd) first, then USB.
+# Sets IPHONE_ENV (environment pointing libimobiledevice at the right muxer;
+# run idevice* tools as `env "${IPHONE_ENV[@]}" tool`), IPHONE_ARGS (flags
+# naming that device and transport) and IPHONE_VIA ("Wi-Fi" or "USB");
+# returns 1 when it is reachable neither way. IPHONE_UDID picks the device
+# when several are paired; otherwise the first one listed, pinned by UDID so
+# every later idevice* call hits the same one.
 find_iphone() {
-  local udid net usb
-  net=$(idevice_id -n 2>/dev/null)
+  local udid net= usb
+  [[ -S $NETMUXD_SOCKET ]] && net=$(USBMUXD_SOCKET_ADDRESS="UNIX:$NETMUXD_SOCKET" idevice_id -n 2>/dev/null)
   usb=$(idevice_id -l 2>/dev/null)
   if [[ -n ${IPHONE_UDID:-} ]]; then
     udid=$IPHONE_UDID
@@ -77,9 +96,11 @@ find_iphone() {
     grep -qxF "$udid" <<<"$usb" && usb=$udid || usb=
   fi
   if [[ -n $net ]]; then
+    IPHONE_ENV=("USBMUXD_SOCKET_ADDRESS=UNIX:$NETMUXD_SOCKET")
     IPHONE_ARGS=(-n -u "${net%%$'\n'*}")
     IPHONE_VIA=Wi-Fi
   elif [[ -n $usb ]]; then
+    IPHONE_ENV=()
     IPHONE_ARGS=(-u "${usb%%$'\n'*}")
     IPHONE_VIA=USB
   else
