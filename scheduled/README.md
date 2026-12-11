@@ -143,9 +143,10 @@ With more than one paired device, set its UDID:
 `systemctl --user edit drive-backup-iphone.service` and add
 `[Service]` / `Environment=IPHONE_UDID=<udid>`.
 
-A backup may wait for the phone's passcode ("Waiting for passcode to be
-entered on the device" in `idevicebackup2.log`); Wi-Fi runs then finish only
-once the phone is unlocked and the passcode entered.
+iOS asks for the phone's passcode at the start of every backup, over USB and
+Wi-Fi alike (seen on iOS 27.2.1, 2026-12-11: "Waiting for passcode to be
+entered on the device" in `idevicebackup2.log`). The run waits until it is
+entered on the phone, so a daily backup needs one tap-and-passcode from you.
 
 Restore (new or wiped phone, plugged in, during or after setup). The Drive copy
 is a standard encrypted Finder/iTunes backup, so a Mac or Windows PC can also
