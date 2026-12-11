@@ -62,6 +62,31 @@ stale_check() {
   fi
 }
 
+# find_iphone — pick the iPhone to back up, Wi-Fi first, then USB. Sets
+# IPHONE_ARGS (idevice* flags naming that device and transport) and
+# IPHONE_VIA ("Wi-Fi" or "USB"); returns 1 when it is reachable neither way.
+# IPHONE_UDID picks the device when several are paired; otherwise the first
+# one listed, pinned by UDID so every later idevice* call hits the same one.
+find_iphone() {
+  local udid net usb
+  net=$(idevice_id -n 2>/dev/null)
+  usb=$(idevice_id -l 2>/dev/null)
+  if [[ -n ${IPHONE_UDID:-} ]]; then
+    udid=$IPHONE_UDID
+    grep -qxF "$udid" <<<"$net" && net=$udid || net=
+    grep -qxF "$udid" <<<"$usb" && usb=$udid || usb=
+  fi
+  if [[ -n $net ]]; then
+    IPHONE_ARGS=(-n -u "${net%%$'\n'*}")
+    IPHONE_VIA=Wi-Fi
+  elif [[ -n $usb ]]; then
+    IPHONE_ARGS=(-u "${usb%%$'\n'*}")
+    IPHONE_VIA=USB
+  else
+    return 1
+  fi
+}
+
 # repo_report [ROOT] — markdown list of repos with work not on any remote.
 # Uses local remote-tracking refs only (no fetch), so it never needs network.
 repo_report() {

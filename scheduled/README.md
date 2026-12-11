@@ -9,7 +9,7 @@ any. Messages are sent only when there is something to act on.
 | Host          | Unit                   | When                                                  | Config               |
 |---------------|------------------------|-------------------------------------------------------|----------------------|
 | omen          | `drive-backup-nightly` | 03:00 Pacific (±10 min), catches up after downtime    | `config.omen.yaml`   |
-| omen          | `drive-backup-iphone`  | hourly check; once a day, when the phone is on Wi-Fi  | `config.iphone.yaml` |
+| omen          | `drive-backup-iphone`  | hourly check; once a day, on Wi-Fi or plugged in USB  | `config.iphone.yaml` |
 | inspiron-3535 | `drive-backup-evening` | after 18:00, once on AC for 30+ min (see below)       | `config.linux.yaml`  |
 
 Uploads hold a host-wide lock (`drive-backup.lock`), so OMEN's two jobs never
@@ -66,7 +66,8 @@ What gets sent:
 - **Backup failed on HOST**: any other non-zero exit.
 - **iPhone backup finished with errors / failed on omen**: the same, for the
   phone's Drive upload. A failed `idevicebackup2` run is only logged (the phone
-  leaving the Wi-Fi mid-backup is normal); the next hourly check retries.
+  leaving the Wi-Fi or being unplugged mid-backup is normal); the next hourly
+  check retries.
 - **iPhone backup encryption is off**: the job refuses to back up until it is
   on, once a day.
 - **localfin snapshot failed on omen** / **autotrader snapshot failed on omen**.
@@ -95,11 +96,15 @@ what grew. `config.omen.yaml` excludes `Backups/iphone*` (the backup and its
 restores) so nothing is uploaded twice.
 
 The timer fires hourly. `iphone-gate.sh` lets a run start when no iPhone backup
-has succeeded today, fewer than 3 uploads were tried today, `idevice_id -n`
-sees the phone, and DNS works. `iphone-backup.sh` then:
+has succeeded today, fewer than 3 uploads were tried today, the phone is
+reachable, and DNS works. Reachable means `idevice_id -n` lists it (Wi-Fi),
+or else `idevice_id -l` does (USB); Wi-Fi wins when both do. So plugging the
+phone into OMEN gets it backed up within the hour even without Wi-Fi sync.
+`iphone-backup.sh` then:
 
 1. checks that backup encryption is on (`WillEncrypt`), else stops;
-2. runs `idevicebackup2 -n backup ~/Backups/iphone` (incremental after the first run);
+2. runs `idevicebackup2 [-n] -u UDID backup ~/Backups/iphone` over the chosen
+   transport (incremental after the first run);
 3. only if that succeeded, runs `drive-backup --config config.iphone.yaml --prune`.
    `--prune` marks files the phone dropped as pruned and keeps their Drive
    copies; trash them by hand with `--prune-trash` when you want the space.
@@ -110,14 +115,17 @@ successful run finishes; restore from a run that ended with exit 0.
 One-time setup on OMEN, with the phone plugged in:
 
 ```sh
-sudo apt install libimobiledevice-utils usbmuxd   # usbmuxd needs network (Wi-Fi) support
+sudo apt install libimobiledevice-utils usbmuxd   # Wi-Fi needs a usbmuxd with network support (below)
 idevicepair pair                                 # tap "Trust" on the phone
 idevicebackup2 -i encryption on                  # save this password: restore needs it
 idevicebackup2 backup ~/Backups/iphone           # first full backup over USB (optional, faster)
 ```
 
-Then enable Wi-Fi sync for the phone, unplug, and check that
-`idevice_id -n` lists it. With more than one paired device, set its UDID:
+For Wi-Fi, enable Wi-Fi sync for the phone, unplug, and check that
+`idevice_id -n` lists it. Ubuntu's `usbmuxd` 1.1.1 has no network support,
+so `idevice_id -n` stays empty until a newer usbmuxd (built from source) or
+`netmuxd` replaces it; until then the job runs over USB only. With more
+than one paired device, set its UDID:
 `systemctl --user edit drive-backup-iphone.service` and add
 `[Service]` / `Environment=IPHONE_UDID=<udid>`.
 

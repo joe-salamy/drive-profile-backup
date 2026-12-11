@@ -1,7 +1,7 @@
 # iPhone backup (OMEN) — select with:
 #   drive-backup --config config.iphone.yaml
 # Run daily by scheduled/iphone-backup.sh (systemd user timer, see
-# scheduled/README.md), which first runs `idevicebackup2 -n backup` into
+# scheduled/README.md), which first runs `idevicebackup2 backup` (Wi-Fi, else USB) into
 # backup_root and uploads only after that succeeds.
 #
 # Profile "iphone" mirrors the libimobiledevice backup folder (the same format

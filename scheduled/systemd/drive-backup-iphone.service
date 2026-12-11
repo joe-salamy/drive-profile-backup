@@ -1,5 +1,5 @@
 [Unit]
-Description=iPhone backup over Wi-Fi (OMEN): idevicebackup2, then Google Drive upload
+Description=iPhone backup over Wi-Fi or USB (OMEN): idevicebackup2, then Google Drive upload
 Documentation=file://%h/Code/drive-profile-backup/scheduled/README.md
 
 [Service]

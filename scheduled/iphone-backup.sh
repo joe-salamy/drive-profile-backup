@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # OMEN iPhone job (drive-backup-iphone.service), started when iphone-gate.sh
-# sees the phone on the network: back the phone up over Wi-Fi with
-# libimobiledevice, then upload the backup folder as the "iphone" profile.
-# Nothing is uploaded unless the phone backup succeeded and is encrypted, so
-# a half-written or plaintext backup never replaces the Drive copy.
+# can reach the phone: back it up with libimobiledevice over Wi-Fi, or over
+# USB when it is plugged in but not visible on the network, then upload the
+# backup folder as the "iphone" profile. Nothing is uploaded unless the
+# phone backup succeeded and is encrypted, so a half-written or plaintext
+# backup never replaces the Drive copy.
 #
 # Set IPHONE_UDID (systemctl --user edit drive-backup-iphone.service) when
-# more than one device is paired; otherwise the first one on the network is
-# backed up.
+# more than one device is paired; otherwise the first one found is backed up.
 
 JOB=iphone
 BACKUP_NAME="iPhone backup"
@@ -15,12 +15,14 @@ source "$(dirname "$0")/lib.sh"
 
 PHONE_DIR="$HOME/Backups/iphone" # backup_root in config.iphone.yaml
 PHONE_LOG="$STATE_DIR/idevicebackup2.log"
-device=(-n)
-[[ -n ${IPHONE_UDID:-} ]] && device+=(-u "$IPHONE_UDID")
+if ! find_iphone; then
+  log "no iPhone on Wi-Fi or USB; nothing backed up or uploaded"
+  exit 1
+fi
 
 today=$(date +%F)
-if ! encrypted=$(ideviceinfo "${device[@]}" -q com.apple.mobile.backup -k WillEncrypt 2>&1); then
-  log "could not reach the iPhone: $encrypted"
+if ! encrypted=$(ideviceinfo "${IPHONE_ARGS[@]}" -q com.apple.mobile.backup -k WillEncrypt 2>&1); then
+  log "could not reach the iPhone over $IPHONE_VIA: $encrypted"
   exit 1
 fi
 if [[ $encrypted != true ]]; then
@@ -34,9 +36,9 @@ if [[ $encrypted != true ]]; then
 fi
 
 mkdir -p "$PHONE_DIR"
-log "backing up the iPhone over Wi-Fi into $PHONE_DIR (live output: $PHONE_LOG)"
+log "backing up the iPhone over $IPHONE_VIA into $PHONE_DIR (live output: $PHONE_LOG)"
 status=0
-idevicebackup2 "${device[@]}" backup "$PHONE_DIR" >"$PHONE_LOG" 2>&1 || status=$?
+idevicebackup2 "${IPHONE_ARGS[@]}" backup "$PHONE_DIR" >"$PHONE_LOG" 2>&1 || status=$?
 if ((status)); then
   tail -n 20 "$PHONE_LOG"
   log "idevicebackup2 failed (exit $status); nothing uploaded, the next hourly check retries"

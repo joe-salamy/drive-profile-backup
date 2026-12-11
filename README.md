@@ -32,8 +32,8 @@ Drive folder holding the 3535's Windows-only files
 old `~/restore` tree (the 2026-09-01 restores of its Windows profile and WSL home),
 uploaded once on 2026-11-24 and then deleted locally. Never run a backup or prune
 with it; restore with `--config config.3535-restore-archive.yaml --restore --output PATH`.
-`config.iphone.yaml` uploads OMEN's Wi-Fi iPhone backup (libimobiledevice
-`idevicebackup2`) as its own profile; see `scheduled/README.md`.
+`config.iphone.yaml` uploads OMEN's iPhone backup (libimobiledevice
+`idevicebackup2`, over Wi-Fi or USB) as its own profile; see `scheduled/README.md`.
 
 Edit `config.yaml` before running a backup:
 
