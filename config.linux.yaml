@@ -211,6 +211,7 @@ include_path_patterns:
   - ".local/share/atuin/*.db*" # Shell history databases
   - ".local/share/fish/fish_history" # Fish shell history
   - ".local/state/live-wallpaper/favorites.json" # Live wallpaper favorites ledger (`live-wallpaper fav`)
+  - ".local/state/live-wallpaper/archived.json" # Live wallpaper archive ledger (`live-wallpaper archive`)
   # Dotfiles source. Not "chezmoi/**": that would also walk its .git.
   - ".local/share/chezmoi/[!.]*"
   - ".local/share/chezmoi/.chezmoi*"
